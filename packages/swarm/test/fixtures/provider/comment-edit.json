@@ -1,0 +1,46 @@
+{
+  "endpoint": "comment-edit",
+  "method": "POST",
+  "path": "/api/v11/comments/5/edit",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "error": null,
+    "messages": [],
+    "data": {
+      "comments": [
+        {
+          "id": 5,
+          "topic": "reviews/5",
+          "context": {
+            "file": "//depot/review.txt",
+            "leftLine": null,
+            "rightLine": 2,
+            "content": ["one", "review line"],
+            "version": 1,
+            "startLine": null,
+            "endLine": null,
+            "change": null,
+            "review": null,
+            "md5": "<ticket>",
+            "name": "review.txt",
+            "line": 2
+          },
+          "attachments": [],
+          "flags": [],
+          "taskState": "comment",
+          "likes": [],
+          "user": "reviewer",
+          "time": 1795639203,
+          "updated": 1795639204,
+          "edited": 1795639204,
+          "body": "Reviewer edit",
+          "readBy": [],
+          "notify": "delayed",
+          "reactions": []
+        }
+      ],
+      "userDelayedNotificationCount": 1
+    }
+  }
+}

@@ -1,0 +1,107 @@
+name: Release
+
+# Builds one standalone `rip4` bundle per target on that target's own runner
+# (the shim links the pinned P4API for the host platform, so nothing is
+# cross-compiled). A `v*` tag also collects the bundles into a DRAFT release;
+# a person reviews and publishes it. Bundles are unsigned.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: windows-2022, target: win32-x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag matches the version in the source
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^export const PROG_VERSION = "\(.*\)";$/\1/p' packages/p4/src/transport.ts)
+          test -n "$version" || { echo "PROG_VERSION not found" >&2; exit 1; }
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match version $version" >&2; exit 1; }
+      # No dependency cache: a release is built from a fresh, frozen install.
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          run-install: true
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: Runner matches the target and the pinned Node
+        run: |
+          node -e 'const [t] = process.argv.slice(1); if (process.platform+"-"+process.arch !== t) { console.error(`runner is ${process.platform}-${process.arch}, not ${t}`); process.exit(1) }' '${{ matrix.target }}'
+          node -e 'const want = require("./package.json").devEngines.runtime.version; if (process.versions.node !== want) { console.error(`node ${process.versions.node}, want ${want}`); process.exit(1) }'
+      # No tool cache either: vendor inputs are freshly fetched and digest-verified.
+      - run: vp run lab:fetch
+      - run: vp run lab:verify
+      - run: vp run native:build
+      - run: vp run package:local
+      - name: Smoke test the bundle
+        run: |
+          archive=$(find .lab/packages -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) -print -quit)
+          test -n "$archive"
+          vp run package:smoke "$archive"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rip4-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .lab/packages/rip4-*.tar.gz
+            .lab/packages/rip4-*.zip
+            .lab/packages/rip4-*.sha256
+            .lab/packages/rip4-*/manifest.json
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: bundles
+          pattern: rip4-*
+          merge-multiple: true
+      - name: Check every target and checksum is present
+        run: |
+          cd bundles
+          count=$(find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l)
+          test "$count" -eq 5 || { echo "Expected 5 bundles, found $count" >&2; exit 1; }
+          for sum in *.sha256; do sha256sum -c "$sum"; done
+          cat *.sha256 > SHA256SUMS
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag \
+            --title "rip4 ${GITHUB_REF_NAME#v}" \
+            --notes "Binaries are unsigned: macOS Gatekeeper and Windows SmartScreen will warn. Verify each archive against SHA256SUMS before use. rip4 is MIT-licensed; each archive contains LICENSE, THIRD_PARTY_NOTICES.md and a manifest.json. On macOS and Linux, scripts/release/install.sh installs a downloaded archive after checking its SHA-256." \
+            bundles/*.tar.gz bundles/*.zip bundles/SHA256SUMS scripts/release/install.sh

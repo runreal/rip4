@@ -1,0 +1,15 @@
+{
+  "endpoint": "groups",
+  "method": "GET",
+  "path": "/api/v9/groups",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "groups": [
+      {
+        "Group": "swarm-group"
+      }
+    ],
+    "lastSeen": "swarm-group"
+  }
+}

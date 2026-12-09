@@ -1,0 +1,31 @@
+{
+  "name": "@rip4/web",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    "./run": "./src/server/run.ts"
+  },
+  "scripts": {
+    "build": "vp build",
+    "start": "vpx src/server/main.ts"
+  },
+  "dependencies": {
+    "@pierre/diffs": "1.7.1",
+    "@pierre/trees": "1.0.0",
+    "@rip4/core": "workspace:*",
+    "@rip4/p4": "workspace:*",
+    "@rip4/p4-native": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@rip4/testkit": "workspace:*",
+    "@types/react": "19.3.1",
+    "@types/react-dom": "19.2.3",
+    "@types/ws": "^8.18.0",
+    "playwright": "1.65.1"
+  }
+}

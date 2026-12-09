@@ -1,0 +1,6 @@
+_p4x_abi_version
+_p4x_connect
+_p4x_set_client
+_p4x_set_cwd
+_p4x_run
+_p4x_disconnect

@@ -1,0 +1,143 @@
+.tool-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-3);
+  color: inherit;
+}
+.tool-tabs,
+.tool-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-1) 0;
+  align-items: center;
+}
+.tool-tabs button[aria-pressed="true"],
+.tool-rows button[aria-pressed="true"] {
+  outline: 2px solid var(--accent);
+}
+.tool-body {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.tool-body label,
+.dialog label {
+  display: grid;
+  gap: var(--space-1);
+}
+.tool-body label:has(input[type="checkbox"]),
+.dialog label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.tool-rows {
+  list-style: none;
+  max-height: 30vh;
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-1);
+  display: grid;
+  gap: var(--space-1);
+}
+.tool-rows li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tool-rows li small {
+  display: block;
+  white-space: pre-wrap;
+}
+.tool-rows button {
+  width: 100%;
+  text-align: left;
+  display: block;
+}
+.tool-notice {
+  white-space: pre-wrap;
+}
+.tool-rasters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+.tool-rasters.swipe {
+  grid-template-columns: 1fr;
+}
+.tool-rasters.swipe > img {
+  grid-area: 1/1;
+}
+.tool-rasters img {
+  object-fit: contain;
+  width: 100%;
+  max-height: 36vh;
+  background: var(--checker);
+}
+.tool-header {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.tool-group {
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-s);
+  padding: var(--space-2);
+  margin: 0;
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.tool-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.tool-pick button {
+  flex: 1;
+  min-width: 0;
+}
+.tool-result {
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-s);
+  padding: var(--space-2);
+  margin: var(--space-1) 0;
+}
+.tool-result h3 {
+  margin: 0 0 var(--space-1);
+}
+.tool-submit {
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-s);
+  padding: var(--space-2);
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.tool-submit h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tool-submit[data-state="pending"],
+.tool-submit[data-state="unknown"] {
+  border-color: var(--accent);
+}
+.merge-side {
+  display: flex;
+  flex-direction: column;
+  height: 52vh;
+  min-height: 12rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+}
+.merge-side > .patch-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}

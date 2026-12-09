@@ -1,0 +1,13 @@
+{
+  "name": "@rip4/testkit",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@rip4/swarm": "workspace:*"
+  }
+}

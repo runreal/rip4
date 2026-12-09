@@ -1,0 +1,19 @@
+{
+  "name": "@rip4/ai",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Configurable read-only agentic code review adapter powered by libfx",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@rip4/review": "workspace:*",
+    "libfx": "0.0.18"
+  }
+}

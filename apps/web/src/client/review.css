@@ -1,0 +1,83 @@
+/* The review stream: its toolbar above the virtualised multi-file diff. */
+.review-stream {
+  display: flex;
+  flex-direction: column;
+}
+.review-stream > .patch-scroll {
+  flex: 1;
+  min-height: 0;
+}
+.review-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1, 0.35rem) var(--space-2, 0.6rem);
+  align-items: center;
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--edge);
+  font-size: 0.8rem;
+}
+.review-look,
+.review-notice {
+  color: var(--muted);
+}
+/* First line: the current file (cut with an ellipsis) and the view's settings; then the actions. */
+.review-path {
+  order: -1;
+  flex: 1 1 14rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-look {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 100%;
+  gap: 0.3rem;
+}
+.review-search {
+  display: flex;
+  gap: 0.3rem;
+  flex: 1 1 100%;
+}
+.review-search input {
+  flex: 1;
+  min-width: 8rem;
+}
+.review-notice {
+  flex: 1 1 100%;
+  overflow-wrap: anywhere;
+}
+.review-file-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.history-search {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: 0.4rem;
+  align-items: end;
+}
+
+/*
+ * The file tree and the diff view pick light or dark from their own
+ * color-scheme, which follows the system. A page cannot change what the
+ * system looks like, so the page's chosen theme is set on their host
+ * elements (a page rule wins over their :host rules).
+ */
+:root[data-theme="light"] :is(.file-tree, diffs-container) {
+  color-scheme: light;
+}
+:root[data-theme="dark"] :is(.file-tree, diffs-container) {
+  color-scheme: dark;
+}

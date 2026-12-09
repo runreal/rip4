@@ -1,0 +1,19 @@
+{
+  "name": "@rip4/p4",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Typed client library for Perforce P4 servers with pluggable transports.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./conformance": "./test/conformance.ts"
+  },
+  "devDependencies": {
+    "@rip4/testkit": "workspace:*"
+  }
+}

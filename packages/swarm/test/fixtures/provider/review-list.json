@@ -1,0 +1,51 @@
+{
+  "endpoint": "review-list",
+  "method": "GET",
+  "path": "/api/v9/reviews",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "lastSeen": 5,
+    "reviews": [
+      {
+        "id": 5,
+        "approvals": null,
+        "author": "author",
+        "changes": [4, 6],
+        "checkListDetails": [],
+        "checkListStatus": null,
+        "comments": [0, 0],
+        "commits": [],
+        "commitStatus": [],
+        "complexity": {
+          "files_modified": 1,
+          "lines_added": 0,
+          "lines_edited": 1,
+          "lines_deleted": 0
+        },
+        "created": 1795639190,
+        "deployDetails": [],
+        "deployStatus": null,
+        "description": "Swarm lab review\n",
+        "groups": [],
+        "participants": {
+          "author": [],
+          "reviewer": []
+        },
+        "pending": true,
+        "previousCheckListStatus": "",
+        "previousTestStatus": "",
+        "projects": [],
+        "reviewerGroups": [],
+        "state": "needsReview",
+        "stateLabel": "Needs Review",
+        "testDetails": [],
+        "testStatus": null,
+        "type": "default",
+        "updated": 1795639202,
+        "updateDate": "2026-11-25T20:40:02+00:00"
+      }
+    ],
+    "totalCount": 1
+  }
+}

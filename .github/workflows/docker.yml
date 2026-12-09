@@ -1,0 +1,60 @@
+name: Docker lab
+
+# The full suite inside docker/Dockerfile's runner image, plus read-only checks
+# against a long-lived seeded p4d in its own container (docker/README.md). It needs
+# nothing outside this repository: the images fetch and hash-check the pinned
+# official p4, p4d and P4API from toolchain.json.
+#
+# No Docker layer cache: the layers hold the stock p4 and p4d, and public fork PRs
+# can read Actions caches (the same rule as ci.yml). Images are never pushed.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      e2e:
+        description: Also run the web UI Chromium scripts
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      RIP4_TEST_PROJECT: ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Full suite against the pinned p4d
+        run: scripts/docker/test.sh suite
+        timeout-minutes: 45
+      - name: Release artefact and its smoke test
+        run: scripts/docker/test.sh package
+        timeout-minutes: 30
+
+  e2e:
+    if: github.event_name == 'workflow_dispatch' && inputs.e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      RIP4_TEST_PROJECT: ci-e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/docker/test.sh e2e
+        timeout-minutes: 45

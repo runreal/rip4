@@ -1,0 +1,7 @@
+## Node.js runtime
+
+Embedded in rip4 as a Node.js single-executable application (MIT),
+https://github.com/nodejs/node.
+The Node.js binary statically links V8, libuv, OpenSSL, llhttp, undici, nghttp2,
+simdjson, ada, zlib, ICU and other open-source components. The complete LICENSE
+of the embedded Node.js release, which covers them, follows.

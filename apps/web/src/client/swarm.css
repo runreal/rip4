@@ -1,0 +1,83 @@
+.swarm-panel {
+  padding: var(--space-5);
+  overflow: auto;
+  max-height: 55vh;
+  border-block-end: 1px solid var(--edge);
+  background: var(--paper);
+  color: var(--text);
+}
+.swarm-panel h2,
+.swarm-panel h3 {
+  margin: 0.25rem 0;
+}
+.swarm-panel form {
+  margin-block: 0.65rem;
+}
+.swarm-panel label {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+.swarm-panel input,
+.swarm-panel textarea,
+.swarm-panel select {
+  background: var(--base);
+}
+.swarm-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.swarm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+  margin-block: 0.4rem;
+}
+.swarm-rows {
+  display: grid;
+  gap: var(--space-2);
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0;
+  max-height: 15rem;
+  overflow: auto;
+}
+.swarm-rows li,
+.swarm-detail {
+  border: 1px solid var(--edge);
+  border-radius: var(--radius-s);
+  padding: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.swarm-rows small {
+  display: block;
+  margin-top: 0.25rem;
+}
+.swarm-rows p {
+  white-space: pre-wrap;
+}
+.swarm-confirm {
+  padding: var(--space-3);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-s);
+  margin-top: 0.5rem;
+}
+.swarm-description {
+  white-space: pre-wrap;
+  max-height: 12rem;
+  overflow: auto;
+  margin: 0.4rem 0;
+}
+.swarm-people {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin: 0.4rem 0;
+}
+.swarm-people dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

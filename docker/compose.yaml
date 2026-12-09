@@ -1,0 +1,71 @@
+# rip4 Docker lab (docker/README.md). Run through scripts/docker/*.sh, or directly:
+#
+#   docker compose -f docker/compose.yaml up -d --wait p4d && \
+#   docker compose -f docker/compose.yaml run --rm seed
+#   docker compose -f docker/compose.yaml run --rm runner
+#
+# p4d listens only on the host's loopback. It is a lab fixture with security=0.
+name: rip4-lab
+
+x-build: &build
+  context: ..
+  dockerfile: docker/Dockerfile
+
+services:
+  p4d:
+    build: { <<: *build, target: p4d }
+    image: rip4-lab/p4d:local
+    ports:
+      # Empty RIP4_LAB_PORT picks a free host port (used by scripts/docker/test.sh).
+      - "127.0.0.1:${RIP4_LAB_PORT-1666}:1666"
+    environment:
+      P4D_CASE: ${RIP4_LAB_CASE:-0}
+      P4D_UNICODE: ${RIP4_LAB_UNICODE:-0}
+    volumes:
+      - p4root:/p4/root
+
+  # One-shot: seeds p4d with @rip4/testkit's depot. Idempotent. With RIP4_LAB_DIR
+  # (an absolute host path) the seeded workspaces are bind-mounted at the same path,
+  # so their client roots are real directories on the host (scripts/docker/lab.sh).
+  seed:
+    build: { <<: *build, target: seeder }
+    image: rip4-lab/seeder:local
+    profiles: [tools]
+    user: "${RIP4_LAB_UID:-1000}:${RIP4_LAB_GID:-1000}"
+    environment:
+      RIP4_REMOTE_P4PORT: p4d:1666
+      RIP4_REMOTE_DIR: ${RIP4_LAB_DIR:-/lab}
+    volumes:
+      - ${RIP4_LAB_DIR:-workspaces}:${RIP4_LAB_DIR:-/lab}
+    depends_on:
+      p4d: { condition: service_healthy }
+
+  # The full suite. Seeds p4d itself before testing, so it needs no seed service.
+  runner:
+    build: { <<: *build, target: runner }
+    image: rip4-lab/runner:local
+    profiles: [tools]
+    init: true
+    shm_size: 1gb
+    environment:
+      RIP4_REMOTE_P4PORT: p4d:1666
+      RIP4_REMOTE_DIR: /tmp/rip4-remote
+      RIP4_TEST_TIMEOUT: ${RIP4_TEST_TIMEOUT:-30000}
+    depends_on:
+      p4d: { condition: service_healthy }
+
+  e2e:
+    build: { <<: *build, target: e2e }
+    image: rip4-lab/e2e:local
+    profiles: [tools]
+    init: true
+    shm_size: 2gb
+    environment:
+      RIP4_REMOTE_P4PORT: p4d:1666
+      RIP4_REMOTE_DIR: /tmp/rip4-remote
+    depends_on:
+      p4d: { condition: service_healthy }
+
+volumes:
+  p4root:
+  workspaces:

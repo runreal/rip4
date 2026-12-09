@@ -1,0 +1,90 @@
+name: CI
+
+# Pushes to main and every pull request. A branch with an open pull request is
+# not built twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-x64 }
+          - { runner: ubuntu-24.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: windows-2022, target: win32-x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Node and pnpm come from package.json devEngines; vite-plus from the lockfile.
+      - uses: voidzero-dev/setup-vp@cab1ab9eaff52d4857875f4f2c016e36af8f2c76 # v1.22.0
+        with:
+          cache: true
+          run-install: true
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: Runner matches the target and the pinned Node
+        run: |
+          node -e 'const [t] = process.argv.slice(1); if (process.platform+"-"+process.arch !== t) { console.error(`runner is ${process.platform}-${process.arch}, not ${t}`); process.exit(1) }' '${{ matrix.target }}'
+          node -e 'const want = require("./package.json").devEngines.runtime.version; if (process.versions.node !== want) { console.error(`node ${process.versions.node}, want ${want}`); process.exit(1) }'
+      # Public fork PRs can read caches; keep stock executables out of those caches.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .lab/tools/${{ matrix.target }}/*.tgz
+            .lab/tools/${{ matrix.target }}/*.zip
+            .lab/tools/${{ matrix.target }}/*.tar.gz
+          key: rip4-tools-${{ matrix.target }}-${{ hashFiles('toolchain.json') }}
+      - run: vp run lab:fetch
+      - run: vp run lab:verify
+      - run: vp run native:build
+      - run: vp run typecheck
+      - run: vp run lint
+      - run: vp run format:check
+      - run: vp run build
+      - run: node --input-type=module -e 'await import("./packages/p4/dist/index.js"); await import("./packages/review/dist/index.js"); await import("./packages/swarm/dist/index.js"); await import("./packages/core/dist/index.js");'
+      # A hung test must not hold the runner for the whole job limit.
+      - run: vp test run
+        timeout-minutes: 25
+      - name: Verify the standalone binary
+        run: |
+          vp run package:local
+          archive=$(find .lab/packages -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) -print -quit)
+          test -n "$archive"
+          vp run package:smoke "$archive"
+          case "$archive" in
+            *.zip) exe="$(pwd -W)/${archive%.zip}/rip4.exe" ;;
+            *.tar.gz) exe="$PWD/${archive%.tar.gz}/rip4" ;;
+          esac
+          RIP4_TEST_HOST="$exe" vp test run
+        timeout-minutes: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rip4-${{ matrix.target }}
+          retention-days: 7
+          path: |
+            .lab/packages/rip4-*.tar.gz
+            .lab/packages/rip4-*.zip
+            .lab/packages/rip4-*.sha256

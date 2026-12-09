@@ -1,0 +1,73 @@
+{
+  "endpoint": "review",
+  "method": "GET",
+  "path": "/api/v11/reviews/5",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "error": null,
+    "messages": [],
+    "data": {
+      "reviews": [
+        {
+          "id": 5,
+          "type": "default",
+          "changes": [4, 6],
+          "commits": [],
+          "author": "author",
+          "approvals": null,
+          "participants": ["author", "reviewer"],
+          "participantsData": {
+            "author": [],
+            "reviewer": {
+              "vote": {
+                "value": 1,
+                "version": 1,
+                "isStale": false
+              }
+            }
+          },
+          "hasReviewer": 1,
+          "description": "Swarm lab review\n",
+          "created": 1795639190,
+          "updated": 1795639204,
+          "projects": [],
+          "state": "needsReview",
+          "stateLabel": "Needs Review",
+          "testStatus": null,
+          "previousTestStatus": "",
+          "testDetails": [],
+          "checkListStatus": null,
+          "previousCheckListStatus": "",
+          "checkListDetails": [],
+          "deployStatus": null,
+          "deployDetails": [],
+          "pending": true,
+          "commitStatus": [],
+          "groups": [],
+          "complexity": {
+            "files_modified": 1,
+            "lines_added": 0,
+            "lines_edited": 1,
+            "lines_deleted": 0
+          },
+          "versions": [
+            {
+              "difference": 1,
+              "stream": null,
+              "streamSpecDifference": 0,
+              "change": 5,
+              "user": "author",
+              "time": 1795639202,
+              "pending": true,
+              "addChangeMode": "replace",
+              "archiveChange": 6
+            }
+          ],
+          "description-markdown": "<span class=\"first-line\">Swarm lab review</span>",
+          "aiEnabled": false
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "endpoint": "comment-add",
+  "method": "POST",
+  "path": "/api/v11/comments/reviews/5",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "error": null,
+    "messages": [],
+    "data": {
+      "comments": [
+        {
+          "id": 4,
+          "topic": "reviews/5",
+          "context": {
+            "file": "//depot/review.txt",
+            "leftLine": null,
+            "rightLine": 2,
+            "content": ["one", "review line"],
+            "version": 1
+          },
+          "attachments": [],
+          "flags": [],
+          "taskState": "comment",
+          "likes": [],
+          "user": "author",
+          "time": 1795639203,
+          "updated": 1795639203,
+          "edited": null,
+          "body": "Anchored line 0",
+          "readBy": [],
+          "notify": "delayed"
+        }
+      ],
+      "userDelayedNotificationCount": 1
+    }
+  }
+}

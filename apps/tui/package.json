@@ -1,0 +1,21 @@
+{
+  "name": "@rip4/tui",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Terminal UI and CLI entry point for rip4",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "vpx --disable-warning=ExperimentalWarning src/main.ts",
+    "pack": "vp pack"
+  },
+  "dependencies": {
+    "@rip4/core": "workspace:*",
+    "@rip4/p4": "workspace:*",
+    "@rip4/p4-native": "workspace:*",
+    "tui": "0.4.0"
+  },
+  "devDependencies": {
+    "@rip4/testkit": "workspace:*"
+  }
+}

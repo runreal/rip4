@@ -1,0 +1,17 @@
+# Local reference checkout
+refs/
+node_modules/
+dist/
+target/
+.docs/
+# Disposable servers, workspaces, built native artefacts, bench output
+.lab/
+*.tsbuildinfo
+.DS_Store
+
+# Web client & SEA binary builds
+apps/web/dist/
+apps/tui/build/
+
+# Local agent settings
+.claude/settings.local.json

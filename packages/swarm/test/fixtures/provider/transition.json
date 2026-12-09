@@ -1,0 +1,15 @@
+{
+  "endpoint": "transition",
+  "method": "POST",
+  "path": "/api/v11/reviews/5/transitions",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "error": null,
+    "messages": [],
+    "data": {
+      "state": "archived",
+      "stateLabel": "Archived"
+    }
+  }
+}

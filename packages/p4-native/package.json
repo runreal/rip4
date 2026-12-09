@@ -1,0 +1,18 @@
+{
+  "name": "@rip4/p4-native",
+  "version": "0.0.1",
+  "private": true,
+  "description": "In-process P4API transport for @rip4/p4 through a C shim.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./host": "./src/host-main.ts"
+  },
+  "dependencies": {
+    "@rip4/p4": "workspace:*"
+  },
+  "devDependencies": {
+    "@rip4/testkit": "workspace:*"
+  }
+}

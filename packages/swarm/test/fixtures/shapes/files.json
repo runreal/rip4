@@ -1,0 +1,25 @@
+{
+  "endpoint": "files",
+  "method": "GET",
+  "path": "/api/v11/reviews/8/files",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "error": null,
+    "messages": [],
+    "data": {
+      "root": "//depot",
+      "files": [
+        {
+          "depotFile": "//depot/added.txt",
+          "action": "add",
+          "type": "text",
+          "rev": "1",
+          "fileSize": "9",
+          "digest": "<ticket>"
+        }
+      ],
+      "limited": false
+    }
+  }
+}

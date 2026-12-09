@@ -1,0 +1,86 @@
+{
+  "name": "rip4",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Terminal UI and typed client libraries for Perforce P4 servers",
+  "keywords": [
+    "code-review",
+    "p4",
+    "p4v",
+    "perforce",
+    "terminal",
+    "tui",
+    "vcs"
+  ],
+  "homepage": "https://github.com/runreal/rip4#readme",
+  "bugs": {
+    "url": "https://github.com/runreal/rip4/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/runreal/rip4.git"
+  },
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p apps/tui/tsconfig.json && tsc -p apps/web/tsconfig.json && tsc -p scripts/capture/tsconfig.json",
+    "test": "vp test run",
+    "check": "vp check && vp run typecheck",
+    "lab:server": "vpx packages/testkit/src/cli.ts serve",
+    "lab:verify": "vpx packages/testkit/src/cli.ts verify",
+    "lab:seed": "vpx packages/testkit/src/cli.ts seed",
+    "docker:test": "scripts/docker/test.sh",
+    "docker:lab": "scripts/docker/lab.sh",
+    "native:build": "vpx scripts/build-native.ts",
+    "bench:transport": "vpx packages/p4-native/bench/transport.ts",
+    "tui": "vpx --disable-warning=ExperimentalWarning apps/tui/src/main.ts",
+    "lab:fetch": "vpx packages/testkit/src/cli.ts fetch",
+    "build": "tsc -p packages/p4/tsconfig.build.json && tsc -p packages/review/tsconfig.build.json && tsc -p packages/swarm/tsconfig.build.json && tsc -p packages/ai/tsconfig.build.json && tsc -p packages/core/tsconfig.build.json",
+    "lint": "vp lint",
+    "format": "vp fmt",
+    "format:check": "vp fmt --check",
+    "bench:streaming": "vpx packages/p4-native/bench/streaming.ts",
+    "package:local": "vpx scripts/release/package.ts",
+    "package:smoke": "vpx --disable-warning=ExperimentalWarning scripts/release/smoke.ts",
+    "web:build": "vp run build && vp -C apps/web build",
+    "web:start": "vp -C apps/web run start",
+    "web:e2e": "vp run web:e2e:chrome && vp run web:e2e:served && vp run web:e2e:parity && vp run web:e2e:review && vp run web:e2e:submit && vp run web:e2e:tools && vp run web:e2e:notes && vp run web:e2e:scale",
+    "web:e2e:chrome": "vpx apps/web/e2e/chrome.ts",
+    "web:e2e:served": "vpx apps/web/e2e/served.ts",
+    "web:e2e:parity": "vpx --disable-warning=ExperimentalWarning apps/web/e2e/parity.ts",
+    "web:e2e:review": "vpx apps/web/e2e/review.ts",
+    "web:e2e:submit": "vpx apps/web/e2e/submit.ts",
+    "web:e2e:tools": "vpx apps/web/e2e/tools.ts",
+    "web:e2e:notes": "vpx --disable-warning=ExperimentalWarning apps/web/e2e/notes.ts",
+    "web:e2e:scale": "vpx apps/web/e2e/scale.ts",
+    "web:e2e:swarm": "vpx --disable-warning=ExperimentalWarning apps/web/e2e/swarm.ts",
+    "web:walkthrough": "vpx apps/web/e2e/walkthrough.ts"
+  },
+  "devDependencies": {
+    "@rip4/core": "workspace:*",
+    "@rip4/p4": "workspace:*",
+    "@rip4/p4-native": "workspace:*",
+    "@rip4/testkit": "workspace:*",
+    "@types/node": "26.6.11",
+    "playwright": "1.65.1",
+    "tui": "0.4.0",
+    "typescript": "^5.9.0",
+    "vite-plus": "1.9.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.26.0",
+      "onFail": "download"
+    },
+    "runtime": {
+      "name": "node",
+      "version": "26.14.0",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": ">=26.4.0"
+  },
+  "packageManager": "pnpm@12.26.0"
+}

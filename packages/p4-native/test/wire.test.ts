@@ -1,0 +1,61 @@
+import { expect, test } from "vite-plus/test";
+import { rawBytes } from "@rip4/p4";
+import { FrameReader, Kind, MAX_BODY, frame, outputs } from "../src/wire.ts";
+
+test("binary frames are independent of pipe chunk boundaries", () => {
+  const bytes = Buffer.concat([
+    frame(Kind.Hello, 0, Buffer.from([2, 0, 0, 0])),
+    frame(Kind.Output, 9, Buffer.from([1, 255, 0])),
+    frame(Kind.Done, 9),
+  ]);
+  const parser = new FrameReader();
+  const decoded = [];
+  for (const byte of bytes) decoded.push(...parser.push(Buffer.from([byte])));
+  parser.finish();
+  expect(decoded.map(({ kind, id, body }) => [kind, id, [...body]])).toEqual([
+    [Kind.Hello, 0, [2, 0, 0, 0]],
+    [Kind.Output, 9, [1, 255, 0]],
+    [Kind.Done, 9, []],
+  ]);
+});
+
+test("malformed or truncated frames do not grow an unbounded buffer", () => {
+  const bytes = frame(Kind.Output, 1, Buffer.from([5]));
+  bytes.writeUInt32LE(MAX_BODY + 1);
+  expect(() => [...new FrameReader().push(bytes)]).toThrow("invalid rip4 host frame");
+  const reader = new FrameReader();
+  expect([...reader.push(frame(Kind.Done, 1).subarray(0, 5))]).toEqual([]);
+  expect(() => reader.finish()).toThrow("truncated");
+  expect(() => [...outputs(Buffer.from([250]))]).toThrow("output kind");
+});
+
+test("tagged values round-trip without decoding away invalid UTF-8", () => {
+  const record = Buffer.from([1, 1, 0, 0, 0, 1, 0, 0, 0, 120, 1, 0, 0, 0, 255]);
+  const [output] = [...outputs(record)];
+  expect(output?.kind).toBe("stat");
+  if (output?.kind !== "stat") throw new Error("expected stat");
+  expect(output.record.x).toBe("�");
+  expect(rawBytes(output.record, "x")).toEqual(Uint8Array.of(255));
+});
+
+test("tagged records have no prototype, so server keys are plain fields", () => {
+  const field = (text: string) => {
+    const bytes = Buffer.from(text);
+    const length = Buffer.alloc(4);
+    length.writeUInt32LE(bytes.length);
+    return [length, bytes];
+  };
+  const record = Buffer.concat([
+    Buffer.from([1, 2, 0, 0, 0]),
+    ...field("__proto__"),
+    ...field("p"),
+    ...field("constructor"),
+    ...field("c"),
+  ]);
+  const [output] = [...outputs(record)];
+  if (output?.kind !== "stat") throw new Error("expected stat");
+  expect(Object.getPrototypeOf(output.record)).toBeNull();
+  expect(Object.keys(output.record)).toEqual(["__proto__", "constructor"]);
+  expect(output.record["__proto__"]).toBe("p");
+  expect(output.record.toString).toBeUndefined();
+});

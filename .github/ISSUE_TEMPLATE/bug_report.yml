@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a bug in rip4 (TUI, web UI, or client libraries)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please remove any private depot paths, hostnames, or credentials before submitting.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `rip4 ...`
+        2. Press `...`
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `rip4 --version` and `rip4 doctor`, plus your OS and P4D server version (e.g. `2026.1/3141402`).
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - Terminal UI (`rip4`)
+        - Native transport / session host (`@rip4/p4-native`)
+        - Typed client / core / review libraries
+        - Packaging / installation
+        - Web UI (`apps/web`, post-v1)
+    validations:
+      required: true

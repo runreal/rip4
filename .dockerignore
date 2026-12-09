@@ -1,0 +1,10 @@
+# Docker build context for docker/Dockerfile: sources only. Vendor tools are fetched
+# and hash-checked inside the build; nothing from a developer's .lab/ goes in.
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+.lab
+refs
+.git
+.claude
+**/.DS_Store

@@ -1,0 +1,15 @@
+{
+  "name": "@rip4/swarm",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Node-compatible API client for the pinned P4 Code Review server",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
+}

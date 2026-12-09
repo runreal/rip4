@@ -1,0 +1,27 @@
+{
+  "name": "@rip4/review",
+  "version": "0.0.1",
+  "private": true,
+  "description": "UI-independent review model: turns changelists into per-file old/new content and unified patches.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./diff-worker": {
+      "source": "./src/diff-worker.ts",
+      "types": "./dist/diff-worker.d.ts",
+      "default": "./dist/diff-worker.js"
+    }
+  },
+  "dependencies": {
+    "@rip4/p4": "workspace:*",
+    "diff": "^9.0.0"
+  },
+  "devDependencies": {
+    "@rip4/testkit": "workspace:*"
+  }
+}

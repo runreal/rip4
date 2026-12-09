@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement or new capability for rip4
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow
+      description: What Perforce workflow is missing or cumbersome today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: How should rip4 behave in the terminal UI, web UI, or client library?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or context
+      description: Any relevant P4/P4V behaviour, server versions, or constraints.

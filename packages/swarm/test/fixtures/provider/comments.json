@@ -1,0 +1,102 @@
+{
+  "endpoint": "comments",
+  "method": "GET",
+  "path": "/api/v11/comments/reviews/5",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "error": null,
+    "messages": [],
+    "data": {
+      "comments": [
+        {
+          "id": 1,
+          "topic": "reviews/5",
+          "context": {
+            "version": 1
+          },
+          "attachments": [],
+          "flags": [],
+          "taskState": "comment",
+          "likes": [],
+          "user": "author",
+          "time": 1795639203,
+          "updated": 1795639203,
+          "edited": 1795639203,
+          "body": "Edited",
+          "readBy": [],
+          "reactions": [],
+          "notify": "delayed"
+        },
+        {
+          "id": 2,
+          "topic": "reviews/5",
+          "context": {
+            "comment": 1,
+            "version": 1
+          },
+          "attachments": [],
+          "flags": [],
+          "taskState": "comment",
+          "likes": [],
+          "user": "author",
+          "time": 1795639203,
+          "updated": 1795639203,
+          "edited": null,
+          "body": "Reply",
+          "readBy": [],
+          "notify": "delayed"
+        },
+        {
+          "id": 3,
+          "topic": "reviews/5",
+          "context": {
+            "version": 1
+          },
+          "attachments": [],
+          "flags": [],
+          "taskState": "open",
+          "likes": [],
+          "user": "author",
+          "time": 1795639203,
+          "updated": 1795639203,
+          "edited": null,
+          "body": "Conformance task",
+          "readBy": [],
+          "notify": "delayed"
+        },
+        {
+          "id": 4,
+          "topic": "reviews/5",
+          "context": {
+            "file": "//depot/review.txt",
+            "leftLine": null,
+            "rightLine": 2,
+            "content": ["one", "review line"],
+            "version": 1,
+            "startLine": null,
+            "endLine": null,
+            "change": null,
+            "review": null,
+            "md5": "<ticket>",
+            "name": "review.txt",
+            "line": 2
+          },
+          "attachments": [],
+          "flags": [],
+          "taskState": "comment",
+          "likes": [],
+          "user": "author",
+          "time": 1795639203,
+          "updated": 1795639203,
+          "edited": null,
+          "body": "Anchored line 0",
+          "readBy": [],
+          "notify": "delayed"
+        }
+      ],
+      "totalCount": 4,
+      "lastSeen": 4
+    }
+  }
+}

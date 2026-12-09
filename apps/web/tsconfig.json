@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2024", "DOM"],
+    "types": ["node", "vite-plus/client"]
+  },
+  "include": ["src", "e2e", "vite.config.ts"]
+}

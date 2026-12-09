@@ -1,0 +1,111 @@
+{
+  "comment": "Official vendor SHA256SUMS observed on 2026-11-25. Release URLs move; changed content fails closed and requires a reviewed pin update.",
+  "release": "2026.1",
+  "build": "3141402",
+  "openssl": {
+    "path": "openssl-3.5.9.tar.gz",
+    "sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz"
+  },
+  "platforms": {
+    "darwin-arm64": {
+      "vendorBase": "https://ftp.perforce.com/perforce/r26.1/bin.macosx12arm64/",
+      "checksumsSha256": "ee3e6fff5a755b1bd295df508926711e2aff819935c8aaf109c5f29f6d39997f",
+      "artifacts": {
+        "p4": {
+          "path": "p4",
+          "sha256": "cfeb3f75f5b05d5a0dcdbfbc82dfe4770da2a405314b417d62e696b6d8a6d3b7"
+        },
+        "p4d": {
+          "path": "p4d",
+          "sha256": "2ab3aa1b749bd0ad2104a35bbd3e5551912cf67260dc663bbb6319ff9e95841c"
+        },
+        "sdk": {
+          "path": "p4api-openssl3.5.tgz",
+          "sha256": "f6b5111d3bca742501c2dbfbe54ed3e62a2c26a6d3d0fd92f2bceacbd1cfad6b"
+        }
+      }
+    },
+    "darwin-x64": {
+      "vendorBase": "https://ftp.perforce.com/perforce/r26.1/bin.macosx1015x86_64/",
+      "checksumsSha256": "50c5ca2dcb9e4de5ed2192cdc756d7b3d0866f9e5aec138dbb615938af3b97a5",
+      "artifacts": {
+        "p4": {
+          "path": "p4",
+          "sha256": "e0a25cf345d46b9f84f8469438c4c8e32b0c5e604a035f1bf5ee105fa6afd9a4"
+        },
+        "p4d": {
+          "path": "p4d",
+          "sha256": "4e8a4cd68d0286c6ac119a147bcd58b864d12440f8db9ef72445df6cb04445ed"
+        },
+        "sdk": {
+          "path": "p4api-openssl3.5.tgz",
+          "sha256": "a5e27057f901e0bf30e6af8f8d372d6d1832a3e93c603ac76ec4f797956f22cd"
+        }
+      }
+    },
+    "linux-x64": {
+      "vendorBase": "https://ftp.perforce.com/perforce/r26.1/bin.linux26x86_64/",
+      "checksumsSha256": "273a0ea19bfeb864c0c4caf5d682c6f943c5f75e93d7f5f612061471ee4d76c1",
+      "artifacts": {
+        "p4": {
+          "path": "p4",
+          "sha256": "9f4518e948795912ba647ee0ed23d2bfd014b7bdb4a6ced6f3078fdc8bf6ad76"
+        },
+        "p4d": {
+          "path": "p4d",
+          "sha256": "0349b167b5fb78565d2d37431cd3690bd27973ceac5a2c870cc8b5ff729d0769"
+        },
+        "sdk": {
+          "path": "p4api-glibc2.12-openssl3.5.tgz",
+          "sha256": "9ac3549140d94b86ae7fc0085a3226e6a948e568448a76338066d132444324af"
+        }
+      }
+    },
+    "linux-arm64": {
+      "vendorBase": "https://ftp.perforce.com/perforce/r26.1/bin.linux26aarch64/",
+      "checksumsSha256": "4edcbaaf915dbda30c4318a408ba1e7849b88e657bd8073316ee6b4c7e53dee7",
+      "artifacts": {
+        "p4": {
+          "path": "p4",
+          "sha256": "37f6613cfee290df8a1c352ccfdff8efe58e77e9823510c09b5af07f3309007d"
+        },
+        "p4d": {
+          "path": "p4d",
+          "sha256": "1512a97f4a2f164ce7c185ecf01833ab2dfd5a0a0f515fac0958ed37971167b8"
+        },
+        "sdk": {
+          "path": "p4api-openssl3.5.tgz",
+          "sha256": "2ec0b78a140055a67e046f4e62dc2df32a37bd621d99645e448848109d074804"
+        }
+      }
+    },
+    "win32-x64": {
+      "vendorBase": "https://ftp.perforce.com/perforce/r26.1/bin.ntx64/",
+      "checksumsSha256": "51a70351453de3736a5c79e35d8500f82fc2bb64a923b47cfde3a09d00c3041c",
+      "artifacts": {
+        "p4": {
+          "path": "p4.exe",
+          "sha256": "877d15526dc8daf5421c81a888fa8366ad1bbf01ccfc455b6b1c3b52acd4c6b5"
+        },
+        "p4d": {
+          "path": "p4d.exe",
+          "sha256": "a66b58cc938172ba2931e0e772fa72fcd061be7f8f9add5e4ef0836086660187"
+        },
+        "sdk": {
+          "path": "p4api_vs2022_static_openssl3.5.zip",
+          "sha256": "94976d6dc4933218b0ab01a73a1012e005c3e5f195b9045baebe22bcf7df1f37"
+        }
+      }
+    }
+  },
+  "swarm": {
+    "comment": "Opt-in Swarm lab. Pinned image digests; the Swarm digest is its Linux amd64 manifest, which reports build 3138518 and API 9/10/11. SwarmLab never pulls; `vp run lab:fetch --swarm` pulls exactly these digests and `vp run lab:verify` reports which are present.",
+    "build": 3138518,
+    "images": {
+      "swarm": "perforce/helix-swarm@sha256:ea569528351128617a3489973899e690faa6fd1eadde47baff633b5718b7cb25",
+      "redis": "redis@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335",
+      "ubuntu": "ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b"
+    }
+  }
+}

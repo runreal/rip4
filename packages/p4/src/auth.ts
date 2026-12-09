@@ -1,0 +1,201 @@
+import { P4, P4CommandError, type P4Message } from "./client.ts";
+import type { Prompt, RunOptions } from "./transport.ts";
+import { parsePort } from "./port.ts";
+
+export type AuthPrompt = (prompt: Prompt, signal: AbortSignal) => string | Promise<string>;
+export interface TicketStatus {
+  user: string;
+  expiresIn?: number;
+  authenticatedBy?: string;
+  mfaRequired?: boolean;
+}
+export type AuthIssue = "required" | "expired" | "invalid" | "sso" | "mfa";
+export type TrustIssue = { kind: "unknown" | "changed"; fingerprint: string };
+
+const FIRST_TRUST = /^The authenticity of '[^\r\n]+' can't be established,/;
+const KEY_CHANGED = /^\*+ WARNING P4PORT IDENTIFICATION HAS CHANGED! \*+/;
+const FINGERPRINT = /^(?:[A-F0-9]{2}:){19}[A-F0-9]{2}$/i;
+
+export function trustIssue(error: unknown): TrustIssue | undefined {
+  if (!(error instanceof P4CommandError)) return;
+  for (const message of error.messages) {
+    if (message.severity < 3 || message.generic !== 38) continue;
+    const kind =
+      message.id !== undefined
+        ? message.id === 3120
+          ? "unknown"
+          : message.id === 3121
+            ? "changed"
+            : undefined
+        : FIRST_TRUST.test(message.text)
+          ? "unknown"
+          : KEY_CHANGED.test(message.text)
+            ? "changed"
+            : undefined;
+    const fingerprint = message.text.split(/\r?\n/).filter((line) => FINGERPRINT.test(line.trim()));
+    if (kind && fingerprint.length === 1)
+      return { kind, fingerprint: fingerprint[0]!.trim().toUpperCase() };
+  }
+}
+
+/** These native identifiers are observed on 2026.1/3141402. The CLI does not
+ * expose identifiers in -G; only match complete observed diagnostics. */
+export function authIssue(message: P4Message): AuthIssue | undefined {
+  if (message.severity < 3) return;
+  if (message.id !== undefined) {
+    if (message.id === 7189 || message.id === 7486) return "required";
+    if (message.id === 7206) return "invalid";
+    if (message.id === 7480) return "expired";
+    if (message.id === 8059) return "mfa";
+    return;
+  }
+  switch (message.text) {
+    case "Perforce password (P4PASSWD) invalid or unset.":
+      return message.generic === 36 ? "required" : undefined;
+    case "Your session was logged out, please login again.":
+      return message.generic === 4 ? "required" : undefined;
+    case "Your session has expired, please login again.":
+      return message.generic === 4 ? "expired" : undefined;
+    case "Password invalid.":
+      return message.generic === 4 ? "invalid" : undefined;
+    case "rip4: Perforce SSO requires your usual Perforce login tool.":
+      return "sso";
+    case "Multi factor authentication required! Run 'p4 login2'.":
+      return message.generic === 36 ? "mfa" : undefined;
+  }
+}
+
+function ticket(record: Record<string, string> | undefined): TicketStatus {
+  if (!record?.User)
+    throw new Error("Perforce login did not report a ticket; use your usual Perforce login tool");
+  const text = record.TicketExpiration;
+  const expiresIn = text && /^-?\d+$/.test(text) ? Number(text) : undefined;
+  return {
+    user: record.User,
+    ...(expiresIn !== undefined && expiresIn >= 0 ? { expiresIn } : {}),
+    ...(record.AuthedBy ? { authenticatedBy: record.AuthedBy } : {}),
+    ...(record["2FA"] === "required" ? { mfaRequired: true } : {}),
+  };
+}
+export async function loginStatus(p4: P4, signal?: AbortSignal): Promise<TicketStatus | undefined> {
+  try {
+    const outcome = await p4.run("login", ["-s"], signal ? { signal } : {});
+    const record = outcome.records[0];
+    if (record) return ticket(record);
+    // Passwordless legacy servers may report an informational login status.
+    const who = outcome.info.map((line) => /^User (.+) logged in\.$/.exec(line)).find(Boolean);
+    return who?.[1] ? { user: who[1] } : undefined;
+  } catch (error) {
+    if (
+      error instanceof P4CommandError &&
+      error.messages.some((m) => ["required", "expired"].includes(authIssue(m) ?? ""))
+    )
+      return;
+    throw error;
+  }
+}
+export async function login(
+  p4: P4,
+  options: { prompt: AuthPrompt; signal?: AbortSignal; mfa?: boolean },
+): Promise<TicketStatus> {
+  const run: RunOptions = {
+    ...(options.signal ? { signal: options.signal } : {}),
+    onPrompt: options.prompt,
+  };
+  if (!p4.transport.persistent)
+    throw new Error("Log in with stock p4 using this server, user and ticket file, then reconnect");
+  if (options.mfa) {
+    await p4.run("login2", [], run);
+    const status = await loginStatus(p4, options.signal);
+    if (!status || status.mfaRequired)
+      throw new Error(
+        "Perforce MFA did not validate this ticket; use your usual Perforce login tool",
+      );
+    return status;
+  }
+  let issued: TicketStatus;
+  try {
+    const outcome = await p4.run("login", [], run);
+    issued = ticket(outcome.records[0]);
+  } catch (error) {
+    if (error instanceof P4CommandError && error.messages.some((m) => authIssue(m) === "mfa"))
+      return login(p4, { ...options, mfa: true });
+    throw error;
+  }
+  return issued.mfaRequired ? login(p4, { ...options, mfa: true }) : issued;
+}
+/**
+ * Issues a ticket valid from any host and returns it without storing it
+ * (`login -a -p`), for a service such as Swarm that runs commands as the user
+ * from another machine. Observed on p4d 2026.1/3141402 through the session
+ * host: one "Enter password: " prompt, then an info line holding the 32-digit
+ * uppercase hexadecimal ticket and a User/TicketExpiration record; the ticket
+ * file is not written. A wrong password fails with id 7206 "Password invalid.".
+ * The stock CLI transport cannot answer the prompt, so this needs the host.
+ */
+export async function issueAllHostsTicket(
+  p4: P4,
+  options: { prompt: AuthPrompt; signal?: AbortSignal },
+): Promise<{ ticket: string; user: string; expiresIn?: number }> {
+  if (!p4.transport.persistent)
+    throw new Error("Issuing a ticket for another service needs the Perforce session host");
+  const outcome = await p4.run("login", ["-a", "-p"], {
+    ...(options.signal ? { signal: options.signal } : {}),
+    onPrompt: options.prompt,
+  });
+  const tickets = outcome.info
+    .map((line) => line.trim())
+    .filter((line) => /^[A-F0-9]{32}$/i.test(line));
+  if (tickets.length !== 1) throw new Error("Perforce did not print exactly one ticket");
+  const status = ticket(outcome.records[0]);
+  return {
+    ticket: tickets[0]!,
+    user: status.user,
+    ...(status.expiresIn !== undefined ? { expiresIn: status.expiresIn } : {}),
+  };
+}
+export async function logout(p4: P4, signal?: AbortSignal): Promise<void> {
+  await p4.run("logout", [], signal ? { signal } : {});
+}
+export async function installTrust(
+  p4: P4,
+  fingerprint: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!FINGERPRINT.test(fingerprint)) throw new Error("Invalid Perforce fingerprint");
+  // Perforce owns the standard trust file. Never force/auto-accept or replace.
+  await p4.run("trust", ["-i", fingerprint.toUpperCase()], signal ? { signal } : {});
+}
+
+/**
+ * The primary fingerprint the client trusts for a TLS port, read with
+ * `p4 trust -l`. Observed on p4 2026.1 over both transports: text lines of
+ * `<address> <fingerprint>`, keyed by the address without its protocol prefix;
+ * replacement fingerprints are listed only with `-r`. Undefined for a
+ * cleartext port or when no entry matches.
+ */
+export async function trustedFingerprint(
+  p4: P4,
+  port: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const parsed = parsePort(port);
+  if (!parsed.tls) return;
+  const outcome = await p4.run("trust", ["-l"], signal ? { signal } : {});
+  const decoder = new TextDecoder();
+  const text = [
+    ...outcome.info,
+    ...outcome.outputs.map((output) => (output.kind === "text" ? decoder.decode(output.data) : "")),
+  ].join("\n");
+  const address = parsed.address.toLowerCase();
+  for (const line of text.split(/\r?\n/)) {
+    const [key, fingerprint, ...rest] = line.trim().split(/\s+/);
+    if (
+      !rest.length &&
+      key?.toLowerCase() === address &&
+      fingerprint &&
+      FINGERPRINT.test(fingerprint)
+    )
+      return fingerprint.toUpperCase();
+  }
+}

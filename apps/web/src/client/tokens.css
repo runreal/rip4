@@ -1,0 +1,76 @@
+/*
+ * Design tokens for the desktop window. Every colour, space, radius, size and
+ * layer the stylesheets use comes from here; components.css builds the shared
+ * components (toolbar, row, list, dialog, button, field) on top of them.
+ */
+:root {
+  color-scheme: light dark;
+  /* Colour */
+  --base: #f5f7fa;
+  --paper: #fff;
+  --edge: #dfe5eb;
+  --text: #243244;
+  --muted: #526579;
+  --accent: #08736a;
+  --select: #d7f2ec;
+  --bad: #9c272f;
+  --note: #4a5fc9;
+  --overlay: #11172a99;
+  --checker: #8882;
+  --shadow: 0 6px 32px #0007;
+  /* Space */
+  --space-1: 0.2rem;
+  --space-2: 0.4rem;
+  --space-3: 0.6rem;
+  --space-4: 0.8rem;
+  --space-5: 1rem;
+  --space-6: 1.5rem;
+  /* Shape */
+  --radius-s: 0.35rem;
+  --radius-m: 7px;
+  --radius-l: 12px;
+  /* Type */
+  --font: 14px system-ui, sans-serif;
+  --size-s: 0.75rem;
+  --size-m: 0.9rem;
+  --size-l: 1.25rem;
+  --size-xl: 2.3rem;
+  /* Layout */
+  --row-height: 48px;
+  --sidebar: 235px;
+  --tools: clamp(300px, 25vw, 400px);
+  --tree-min: 300px;
+  /* Layers */
+  --layer-dialog: 10;
+}
+/* Dark when the system is dark, unless the user chose light; or when the user chose dark. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --base: #101821;
+    --paper: #19232e;
+    --edge: #2c3949;
+    --text: #e8eef5;
+    --muted: #a5b4c5;
+    --accent: #6cdec6;
+    --select: #23463e;
+    --bad: #f4a2a8;
+    --note: #9eb2ff;
+    --overlay: #05080dcc;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --base: #101821;
+  --paper: #19232e;
+  --edge: #2c3949;
+  --text: #e8eef5;
+  --muted: #a5b4c5;
+  --accent: #6cdec6;
+  --select: #23463e;
+  --bad: #f4a2a8;
+  --note: #9eb2ff;
+  --overlay: #05080dcc;
+}

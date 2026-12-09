@@ -1,0 +1,29 @@
+{
+  "name": "@rip4/core",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./diff-worker": {
+      "source": "./src/diff-worker.ts",
+      "types": "./dist/diff-worker.d.ts",
+      "default": "./dist/diff-worker.js"
+    }
+  },
+  "dependencies": {
+    "@rip4/ai": "workspace:*",
+    "@rip4/p4": "workspace:*",
+    "@rip4/review": "workspace:*",
+    "@rip4/swarm": "workspace:*"
+  },
+  "devDependencies": {
+    "@rip4/p4-native": "workspace:*",
+    "@rip4/testkit": "workspace:*"
+  }
+}

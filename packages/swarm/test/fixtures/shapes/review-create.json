@@ -1,0 +1,43 @@
+{
+  "endpoint": "review-create",
+  "method": "POST",
+  "path": "/api/v9/reviews",
+  "status": 200,
+  "observed": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+  "body": {
+    "review": {
+      "id": 8,
+      "approvals": null,
+      "author": "author",
+      "changes": [7],
+      "checkListDetails": [],
+      "checkListStatus": null,
+      "commits": [],
+      "commitStatus": [],
+      "complexity": null,
+      "created": 1795639263,
+      "deployDetails": [],
+      "deployStatus": null,
+      "description": "Observation review\n",
+      "groups": [],
+      "participants": {
+        "author": [],
+        "reviewer": {
+          "required": true
+        }
+      },
+      "pending": true,
+      "previousCheckListStatus": "",
+      "previousTestStatus": "",
+      "projects": [],
+      "reviewerGroups": [],
+      "state": "needsReview",
+      "stateLabel": "Needs Review",
+      "testDetails": [],
+      "testStatus": null,
+      "type": "default",
+      "updated": 1795639263,
+      "versions": []
+    }
+  }
+}

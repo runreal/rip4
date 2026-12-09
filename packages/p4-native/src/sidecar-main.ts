@@ -1,0 +1,358 @@
+// One host process, one P4API owner Worker per connection identity and lane.
+import { getAsset } from "node:sea";
+import { Worker } from "node:worker_threads";
+import type { Lane, MergeFiles, TaggedRecord } from "@rip4/p4";
+import { compiled } from "./executable.ts";
+import {
+  ANSWER_BYTES,
+  Slot,
+  WINDOW,
+  type HostSettings,
+  type Task,
+  type WorkerEvent,
+} from "./session-control.ts";
+import { FrameReader, Kind, VERSION, frame, json, parseJson, unpackArgs } from "./wire.ts";
+
+interface Active {
+  id: number;
+  task: Omit<Task, "control">;
+  prompting: boolean;
+  owner: Owner;
+  escalation?: ReturnType<typeof setTimeout>;
+  /** Running while the worker is inside ClientApi::Init. */
+  connecting?: ReturnType<typeof setTimeout>;
+}
+interface Owner {
+  key: string;
+  /** Server and user, without the lane. */
+  account: string;
+  worker: Worker;
+  /** Reusable control/prompt SharedArrayBuffer owned exclusively while `active` runs. */
+  control: SharedArrayBuffer;
+  word: Int32Array;
+  answer: Uint8Array;
+  active: Active | undefined;
+  queue: Active[];
+  /** Set after a logout on this account so the worker reconnects before its next command. */
+  reconnectPending: boolean;
+}
+/** Live connection workers that one host may hold. */
+const MAX_WORKERS = 16;
+/**
+ * Retired workers (still inside a native call that ignored a cancel) that one
+ * host may hold besides the live ones. They are counted apart so that stuck
+ * connects cannot use up the live cap (R01-12); each one ends when the
+ * operating system gives up on its connect (75 s observed on macOS 27.2).
+ */
+const MAX_RETIRED = 32;
+/**
+ * How long a worker may take to stop after a cancel before the host retires
+ * it. P4API does not poll for cancellation while it connects (a silent or
+ * unreachable server), so this does happen. The request is then answered and
+ * later requests for that connection get a fresh worker; other connections are
+ * never affected.
+ */
+const CANCEL_GRACE_MS = 2000;
+/**
+ * How long ClientApi::Init may run before the host gives up on it. libp4x
+ * bounds a connect that the server accepts at 10 s, and TLS at 10 s through
+ * ssl.client.timeout. Nothing in the public P4API bounds the TCP connect
+ * itself: observed with p4 2026.1/3141402 on macOS 27.2, a connect to a
+ * blackholed address (10.255.255.1) takes the operating system's 75 s, with or
+ * without -v net.maxwait=3, and Init polls no KeepAlive meanwhile. So the host
+ * answers after 12 s and retires the worker. RIP4_CONNECT_DEADLINE_MS lowers
+ * it, for tests only.
+ */
+const CONNECT_DEADLINE_MS = Math.min(
+  12_000,
+  Math.max(500, Number(process.env.RIP4_CONNECT_DEADLINE_MS) || 12_000),
+);
+const owners = new Map<string, Owner>();
+/** Workers still finishing a cancelled native call; shut down when it returns. */
+const retired = new Set<Worker>();
+const requests = new Map<number, Active>();
+let closed = false;
+function send(kind: Kind, id: number, body?: Uint8Array): void {
+  if (closed) return;
+  if (!body || body.length < 4096) {
+    process.stdout.write(frame(kind, id, body));
+    return;
+  }
+  const header = Buffer.allocUnsafe(9);
+  header.writeUInt32LE(body.length, 0);
+  header[4] = kind;
+  header.writeUInt32LE(id, 5);
+  process.stdout.cork();
+  process.stdout.write(header);
+  process.stdout.write(body);
+  process.stdout.uncork();
+}
+function stop(): never {
+  closed = true;
+  for (const worker of [...[...owners.values()].map((owner) => owner.worker), ...retired])
+    worker.terminate();
+  process.exit(0);
+}
+function fatal(error: unknown): never {
+  console.error(`rip4 host: ${(error as Error).message}`);
+  for (const worker of [...[...owners.values()].map((owner) => owner.worker), ...retired])
+    worker.terminate();
+  process.exit(2);
+}
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code === "EPIPE") stop();
+  fatal(error);
+});
+function next(owner: Owner): void {
+  owner.active = owner.queue.shift();
+  if (!owner.active) return;
+  const reconnect = owner.reconnectPending;
+  owner.reconnectPending = false;
+  // Reset the reusable per-owner control block before handing it to the worker.
+  Atomics.store(owner.word, Slot.Cancel, 0);
+  Atomics.store(owner.word, Slot.Answer, 0);
+  Atomics.store(owner.word, Slot.Credit, WINDOW);
+  owner.answer.fill(0);
+  const task: Task = {
+    ...owner.active.task,
+    control: owner.control,
+    ...(reconnect ? { reconnect: true } : {}),
+  };
+  owner.worker.postMessage(task);
+}
+function finish(active: Active, kind: typeof Kind.Done | typeof Kind.Error, error?: string): void {
+  if (active.escalation) clearTimeout(active.escalation);
+  if (active.connecting) clearTimeout(active.connecting);
+  requests.delete(active.id);
+  send(kind, active.id, error ? Buffer.from(error) : undefined);
+}
+
+/**
+ * Identity of one server connection: everything that P4API binds at connect.
+ * Client and cwd are rebound per command; the environment is the host's own.
+ */
+function account(settings: HostSettings): string {
+  const { port, user, charset, host } = settings;
+  return JSON.stringify([port ?? "", user ?? "", charset ?? "", host ?? ""]);
+}
+function identity(settings: HostSettings, lane: Lane): string {
+  return JSON.stringify([account(settings), lane]);
+}
+
+function connection(key: string, settings: HostSettings): Owner {
+  let owner = owners.get(key);
+  if (owner) return owner;
+  if (retired.size >= MAX_RETIRED)
+    throw new Error(
+      `rip4 host: ${retired.size} connections are still waiting for the operating system to end their connect; try again shortly`,
+    );
+  if (owners.size >= MAX_WORKERS) {
+    const idle = [...owners].find(([, item]) => !item.active && !item.queue.length);
+    if (!idle) throw new Error("rip4 host connection limit reached");
+    idle[1].worker.postMessage({ shutdown: true });
+    owners.delete(idle[0]);
+  }
+  const control = new SharedArrayBuffer(12 + ANSWER_BYTES);
+  const created: Owner = {
+    key,
+    account: account(settings),
+    reconnectPending: false,
+    control,
+    word: new Int32Array(control, 0, 3),
+    answer: new Uint8Array(control, 12),
+    worker: compiled
+      ? new Worker(getAsset("session-worker.js", "utf8"), { eval: true })
+      : new Worker(new URL("./session-worker.ts", import.meta.url)),
+    active: undefined,
+    queue: [],
+  };
+  owners.set(key, created);
+  created.worker.on("error", (error: Error) => fatal(error));
+  created.worker.on("message", (data: WorkerEvent) => {
+    const active = created.active;
+    if (!active) return fatal(new Error("unexpected worker event"));
+    switch (data.type) {
+      case "output":
+        send(Kind.Output, active.id, data.bytes);
+        break;
+      case "prompt":
+        active.prompting = true;
+        send(Kind.Prompt, active.id, json({ text: data.text, secret: data.secret }));
+        break;
+      case "merge":
+        active.prompting = true;
+        send(Kind.Merge, active.id, json(data.files satisfies MergeFiles));
+        break;
+      case "connecting":
+        active.connecting ??= setTimeout(() => {
+          Atomics.store(created.word, Slot.Cancel, 1);
+          retire(
+            created,
+            active,
+            `rip4: could not connect to ${active.task.settings.port ?? "the server"} within ${CONNECT_DEADLINE_MS / 1000} seconds; its connection was closed`,
+          );
+        }, CONNECT_DEADLINE_MS);
+        break;
+      case "connected":
+        if (active.connecting) clearTimeout(active.connecting);
+        delete active.connecting;
+        break;
+      case "done":
+        if (active.task.command === "logout") {
+          // After `logout`, mark every live worker for this account (both lanes) to reconnect.
+          for (const candidate of owners.values()) {
+            if (candidate.account === created.account) candidate.reconnectPending = true;
+          }
+        }
+        finish(active, data.error ? Kind.Error : Kind.Done, data.error);
+        next(created);
+        break;
+    }
+  });
+  return created;
+}
+
+/**
+ * The worker did not stop within the grace period, so its native call is
+ * still running. Answer the request, route the connection's queue to a fresh
+ * worker, and shut the old one down once its call returns.
+ */
+function retire(
+  owner: Owner,
+  active: Active,
+  message = "Perforce did not stop after cancellation; its connection was closed",
+): void {
+  if (owner.active !== active || owners.get(owner.key) !== owner) return;
+  owners.delete(owner.key);
+  retired.add(owner.worker);
+  const worker = owner.worker;
+  worker.removeAllListeners("error");
+  worker.removeAllListeners("message");
+  worker.once("exit", () => {
+    retired.delete(worker);
+  });
+  worker.on("error", () => {
+    retired.delete(worker);
+    void worker.terminate();
+  });
+  worker.on("message", (data: WorkerEvent) => {
+    if (data.type !== "done") return;
+    retired.delete(worker);
+    worker.postMessage({ shutdown: true });
+  });
+  finish(active, Kind.Error, message);
+  owner.active = undefined;
+  if (!owner.queue.length) return;
+  let fresh: Owner;
+  try {
+    fresh = connection(owner.key, owner.queue[0]!.task.settings);
+  } catch (error) {
+    for (const queued of owner.queue) finish(queued, Kind.Error, (error as Error).message);
+    return;
+  }
+  for (const queued of owner.queue) queued.owner = fresh;
+  fresh.queue.push(...owner.queue);
+  owner.queue = [];
+  if (!fresh.active) next(fresh);
+}
+
+interface Request {
+  command: string;
+  args: unknown;
+  settings: HostSettings;
+  lane: Lane;
+  input?: TaggedRecord;
+  progress: boolean;
+}
+const SETTING_KEYS = new Set(["port", "user", "client", "charset", "host", "cwd"]);
+function validSettings(value: unknown): value is HostSettings {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(([key, item]) => SETTING_KEYS.has(key) && typeof item === "string")
+  );
+}
+const reader = new FrameReader();
+let ready = false;
+try {
+  for await (const chunk of process.stdin) {
+    for (const { kind, id, body } of reader.push(chunk as Buffer)) {
+      if (!ready) {
+        if (kind !== Kind.Hello || id !== 0 || body.length !== 4 || body.readUInt32LE() !== VERSION)
+          throw new Error("incompatible rip4 host protocol");
+        ready = true;
+        send(Kind.Hello, 0, body);
+        continue;
+      }
+      if (!id) throw new Error("invalid rip4 host request id");
+      if (kind === Kind.Run) {
+        if (requests.has(id) || requests.size >= 64)
+          throw new Error("duplicate or excessive rip4 host request");
+        const request = parseJson(body) as Request;
+        if (
+          !request ||
+          typeof request.command !== "string" ||
+          !validSettings(request.settings) ||
+          (request.lane !== "interactive" && request.lane !== "transfer")
+        )
+          throw new Error("invalid rip4 host command");
+        const task: Omit<Task, "control"> = {
+          command: request.command,
+          args: unpackArgs(request.args),
+          settings: request.settings,
+          ...(request.input ? { input: request.input } : {}),
+          progress: request.progress === true,
+        };
+        let owner: Owner;
+        try {
+          owner = connection(identity(task.settings, request.lane), task.settings);
+        } catch (error) {
+          send(Kind.Error, id, Buffer.from((error as Error).message));
+          continue;
+        }
+        const active: Active = { id, owner, task, prompting: false };
+        requests.set(id, active);
+        owner.queue.push(active);
+        if (!owner.active) next(owner);
+        continue;
+      }
+      if (kind !== Kind.Credit && kind !== Kind.Cancel && kind !== Kind.Answer)
+        throw new Error("invalid rip4 host control frame");
+      if (kind !== Kind.Answer && body.length) throw new Error("invalid rip4 host control size");
+      const active = requests.get(id);
+      // A returned credit/cancel can arrive just after the worker's Done.
+      if (!active) continue;
+      const { owner } = active;
+      const { word } = owner;
+      if (kind === Kind.Credit) {
+        if (owner.active !== active) continue;
+        if (Atomics.add(word, Slot.Credit, 1) >= WINDOW) throw new Error("rip4 host excess credit");
+        Atomics.notify(word, Slot.Credit);
+      } else if (kind === Kind.Cancel) {
+        const queued = owner.queue.indexOf(active);
+        if (queued >= 0) {
+          owner.queue.splice(queued, 1);
+          finish(active, Kind.Done);
+        } else if (owner.active === active && !active.escalation) {
+          Atomics.store(word, Slot.Cancel, 1);
+          Atomics.notify(word, Slot.Credit);
+          Atomics.notify(word, Slot.Answer);
+          active.escalation = setTimeout(() => retire(owner, active), CANCEL_GRACE_MS);
+        }
+      } else {
+        if (owner.active !== active || !active.prompting || body.length >= ANSWER_BYTES)
+          throw new Error("invalid rip4 host prompt answer");
+        active.prompting = false;
+        owner.answer.set(body);
+        Atomics.store(word, Slot.Answer, body.length + 1);
+        Atomics.notify(word, Slot.Answer);
+        body.fill(0);
+      }
+    }
+  }
+  reader.finish();
+  stop();
+} catch (error) {
+  fatal(error);
+}

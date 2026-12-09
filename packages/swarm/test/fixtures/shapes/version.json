@@ -1,0 +1,12 @@
+{
+  "endpoint": "version",
+  "method": "GET",
+  "path": "/api/version",
+  "status": 200,
+  "observed": "",
+  "body": {
+    "apiVersions": [9, 10, 11],
+    "version": "P4 Code Review/2026.4/3138518 (2026/11/12)",
+    "year": "2026"
+  }
+}
