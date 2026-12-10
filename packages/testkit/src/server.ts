@@ -165,12 +165,23 @@ export class LabServer {
         throw new Error(`p4d -xi failed: ${upgrade.stderr || upgrade.stdout}`);
       }
     }
-    const port = await freePort();
     const ssl = options.ssl ?? options.secure ?? false;
     let server: LabServer | undefined;
     try {
       if (ssl) LabServer.generateKey(toolchain, base);
-      const child = await LabServer.launch(toolchain, base, port, ssl, false, caseInsensitive);
+      // freePort() releases the port before p4d binds it, so a server started in parallel can
+      // take it first; p4d then exits before listening. Try again on a fresh port.
+      let port = 0;
+      let child: ChildProcess | undefined;
+      for (let attempt = 1; !child; attempt++) {
+        port = await freePort();
+        try {
+          child = await LabServer.launch(toolchain, base, port, ssl, false, caseInsensitive);
+        } catch (error) {
+          const lostPort = error instanceof Error && error.message.includes("before listening");
+          if (!lostPort || attempt === 5) throw error;
+        }
+      }
       server = new LabServer(
         toolchain,
         base,
