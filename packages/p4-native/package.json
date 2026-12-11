@@ -1,6 +1,6 @@
 {
   "name": "@rip4/p4-native",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "description": "In-process P4API transport for @rip4/p4 through a C shim.",
   "license": "MIT",

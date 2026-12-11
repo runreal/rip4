@@ -1,6 +1,6 @@
 {
   "name": "@rip4/review",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "description": "UI-independent review model: turns changelists into per-file old/new content and unified patches.",
   "license": "MIT",

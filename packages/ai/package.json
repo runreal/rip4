@@ -1,6 +1,6 @@
 {
   "name": "@rip4/ai",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "description": "Configurable read-only agentic code review adapter powered by libfx",
   "license": "MIT",

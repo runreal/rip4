@@ -17,7 +17,7 @@ across thousands of changelists and thousands of files in a single changelist.
 
 rip4 connects to your existing Perforce server. Release archives include the runtime.
 
-Status: **early preview (0.0.1).** Tested against P4D 2026.1. Expect rough edges.
+Status: **early preview (0.0.2).** Tested against P4D 2026.1. Expect rough edges.
 
 ## Installation
 
@@ -28,8 +28,8 @@ extracted folder, or add the folder to your `PATH`. Keep `rip4` and `libp4x` sid
 by side.
 
 ```bash
-tar -xzf rip4-0.0.1-darwin-arm64.tar.gz
-cd rip4-0.0.1-darwin-arm64
+tar -xzf rip4-0.0.2-darwin-arm64.tar.gz
+cd rip4-0.0.2-darwin-arm64
 ./rip4 doctor                   # check the native library and environment
 ./rip4
 ```
@@ -37,7 +37,7 @@ cd rip4-0.0.1-darwin-arm64
 On Windows, unzip the archive and run `rip4.exe`. The binaries are not signed
 yet, so macOS Gatekeeper and Windows SmartScreen warn on first run. On macOS, if
 a browser download refuses to open, clear the quarantine flag on the folder:
-`xattr -dr com.apple.quarantine rip4-0.0.1-darwin-arm64`.
+`xattr -dr com.apple.quarantine rip4-0.0.2-darwin-arm64`.
 
 ## Quick start
 
