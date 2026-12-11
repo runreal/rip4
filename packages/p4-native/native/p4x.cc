@@ -52,8 +52,13 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     }
 
     void HandleUrl(const StrPtr *) override {
+        Guard hold(lock);
         const char *text = "rip4: Perforce SSO requires your usual Perforce login tool.";
         OutputError(text);
+        // Flush the diagnostic and stop KeepAlive so P4API aborts instead of
+        // waiting on a browser-based SSO server (Helix Authentication Service).
+        if (flush()) urlRejected = true;
+        stopped = true;
     }
     int PollMs() override { return 25; }
     // The keep-alive poll: P4API calls this while it waits on the server, so
@@ -75,6 +80,10 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     bool oversized() {
         Guard hold(lock);
         return oversize;
+    }
+    bool rejectedUrl() {
+        Guard hold(lock);
+        return urlRejected;
     }
     bool flush() {
         Guard hold(lock);
@@ -216,6 +225,7 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     bool progressEnabled;
     bool stopped = false;
     bool oversize = false;
+    bool urlRejected = false;
     bool mergeManual = false;
     std::string resolving; // clientFile of the last tagged record
     bool first = true;
@@ -443,6 +453,7 @@ int p4x_run(p4x_conn *conn, const char *command, const char *args, size_t args_l
     conn->api.Run(command, &ui);
     conn->api.SetBreak(nullptr);
     if (ui.oversized()) return P4X_RUN_OVERSIZE;
+    if (ui.rejectedUrl()) return P4X_RUN_STOPPED;
     if (!ui.flush()) return P4X_RUN_CANCELLED;
     return conn->api.Dropped() ? P4X_RUN_DISCONNECTED : P4X_RUN_COMPLETE;
 }

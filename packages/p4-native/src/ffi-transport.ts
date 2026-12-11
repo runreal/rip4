@@ -12,7 +12,7 @@ import {
 import { formatForm } from "./form.ts";
 import type { HostSettings } from "./session-control.ts";
 
-const ABI_VERSION = 5;
+const ABI_VERSION = 6;
 const NULL_PTR = 0n;
 /** `p4x_run` return codes (p4x.h). */
 export const RunStatus = {
@@ -20,6 +20,7 @@ export const RunStatus = {
   Disconnected: 1,
   Cancelled: 2,
   Oversize: 3,
+  Stopped: 4,
 } as const;
 export type RunStatus = (typeof RunStatus)[keyof typeof RunStatus];
 

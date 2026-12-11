@@ -49,13 +49,26 @@ export interface ChangeEntry {
   local: boolean;
 }
 
+/** Default caps for the initial review queue so connecting never scans a whole server. */
+const DEFAULT_OWN_MAX = 100;
+const DEFAULT_SHELVES_MAX = 100;
+
+export interface ReviewQueueOptions {
+  /** Maximum own pending changelists to fetch for this workspace (`changes -m`). */
+  readonly maxOwn?: number;
+  /** Maximum recent shelved changelists to fetch (`changes -s shelved -m`). */
+  readonly maxShelves?: number;
+}
+
 /** The change list a reviewer starts from: own work first, then others' shelves. */
 export async function reviewQueue(
   p4: P4,
   identity: { user: string; client: string },
+  options: ReviewQueueOptions = {},
 ): Promise<ChangeEntry[]> {
   const title = (change: Change) => change.desc.split("\n")[0] ?? "";
-  const pending = await p4.changes({ status: "pending" });
+  const maxOwn = options.maxOwn ?? DEFAULT_OWN_MAX;
+  const maxShelves = options.maxShelves ?? DEFAULT_SHELVES_MAX;
   const entries: ChangeEntry[] = [];
   if ((await p4.opened({ change: "default" })).length > 0) {
     entries.push({
@@ -66,27 +79,40 @@ export async function reviewQueue(
       local: true,
     });
   }
-  for (const change of pending) {
-    const mine = change.user === identity.user && change.client === identity.client;
-    if (mine) {
-      entries.push({
-        source: change.shelved
-          ? { kind: "shelved", change: change.change }
-          : { kind: "pending", change: change.change },
-        title: title(change),
-        owner: change.user,
-        client: change.client,
-        local: !change.shelved,
-      });
-    } else if (change.shelved) {
-      entries.push({
-        source: { kind: "shelved", change: change.change },
-        title: title(change),
-        owner: change.user,
-        client: change.client,
-        local: false,
-      });
-    }
+  const own = await p4.changes({
+    status: "pending",
+    user: identity.user,
+    client: identity.client,
+    max: maxOwn,
+    longDescriptions: false,
+  });
+  const seen = new Set<number>();
+  for (const change of own) {
+    seen.add(change.change);
+    entries.push({
+      source: change.shelved
+        ? { kind: "shelved", change: change.change }
+        : { kind: "pending", change: change.change },
+      title: title(change),
+      owner: change.user,
+      client: change.client,
+      local: !change.shelved,
+    });
+  }
+  const shelved = await p4.changes({
+    status: "shelved",
+    max: maxShelves,
+    longDescriptions: false,
+  });
+  for (const change of shelved) {
+    if (seen.has(change.change)) continue;
+    entries.push({
+      source: { kind: "shelved", change: change.change },
+      title: title(change),
+      owner: change.user,
+      client: change.client,
+      local: false,
+    });
   }
   return entries;
 }

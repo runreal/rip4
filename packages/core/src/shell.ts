@@ -511,7 +511,7 @@ export class ShellController {
     for (const callback of this.listeners) callback();
   }
 
-  async replace(source?: ShellSource): Promise<void> {
+  async replace(source?: ShellSource, signal?: AbortSignal): Promise<void> {
     if (source === this.source) return;
     const previous = this.source;
     this.swarm_?.close();
@@ -558,21 +558,28 @@ export class ShellController {
       await this.writes.idle();
       await previous?.close();
       if (!source || epoch !== this.epoch) return;
+      signal?.throwIfAborted();
       await this.persistence.flush();
       const [persisted, reviewed] = await Promise.all([
         this.persistence.read(),
         this.reviewMarks.read(),
       ]);
       if (epoch !== this.epoch) return;
+      signal?.throwIfAborted();
       this.publish({
         theme: persisted.theme,
         reviewed,
         recent: persisted.workspaces.find((item) => item.key === source.key)?.recent ?? [],
       });
-      await this.loadWorkspaces(source, epoch);
+      await this.loadWorkspaces(source, epoch, false, this.view, signal);
+      signal?.throwIfAborted();
       if (epoch === this.epoch) this.pruneNotes(source);
     } catch (error) {
       if (epoch === this.epoch) {
+        if (signal?.aborted) {
+          this.stopSummary();
+          throw error;
+        }
         this.publish({ status: "error", error: explainError(error) });
         this.syncWatcher();
       }
@@ -609,6 +616,7 @@ export class ShellController {
     cancel?: AbortSignal,
     preferred?: string,
   ): Promise<void> {
+    cancel?.throwIfAborted();
     const key = ["workspaces"];
     const request = this.query.fetch(
       key,
@@ -616,7 +624,8 @@ export class ShellController {
       { tags: [queryTags.workspaces], fresh },
     );
     const abort = () => this.query.cancel(key, request);
-    cancel?.addEventListener("abort", abort, { once: true });
+    if (cancel?.aborted) abort();
+    else cancel?.addEventListener("abort", abort, { once: true });
     let workspaces: readonly Workspace[];
     try {
       workspaces = await request;
@@ -625,19 +634,21 @@ export class ShellController {
       cancel?.removeEventListener("abort", abort);
     }
     if (epoch !== this.epoch || this.view !== expectedView) return;
+    cancel?.throwIfAborted();
     const chosen =
       [preferred ?? "", this.snapshot.client, ...this.snapshot.recent, source.initial].find(
         (candidate) => workspaces.some((item) => item.client === candidate),
       ) ?? workspaces[0]?.client;
     this.publish({ workspaces });
-    if (chosen)
+    if (chosen) {
       await this.switchWorkspace(chosen, {
         fresh,
         remember: false,
         propagate: fresh,
         ...(cancel ? { cancel } : {}),
       });
-    else {
+      cancel?.throwIfAborted();
+    } else {
       this.publish({ ...blank, client: "", paneStale: false, status: "ready", error: undefined });
       this.syncWatcher();
     }
@@ -654,7 +665,7 @@ export class ShellController {
   ): Promise<void> {
     const source = this.source;
     const workspace = this.snapshot.workspaces.find((item) => item.client === name);
-    if (!source || !workspace) return Promise.resolve();
+    if (!source || !workspace || cancel?.aborted) return Promise.resolve();
     const key: QueryTag = ["pane", workspace.client, workspace.Root];
     const tags = this.paneTags(workspace.client);
     const stamp = this.query.stamp(tags);
@@ -778,8 +789,11 @@ export class ShellController {
                 error: prior.error,
                 paneStale: prior.paneStale || !stamp.current(),
               });
-            } else this.publish({ status: "ready" });
-            this.syncWatcher();
+              this.syncWatcher();
+            } else if (!cancel?.aborted) {
+              this.publish({ status: "ready" });
+              this.syncWatcher();
+            }
           } else {
             this.publish({ status: "error", error: explainError(error) });
             this.syncWatcher();

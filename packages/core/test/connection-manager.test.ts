@@ -351,3 +351,80 @@ test("managers that share notices tell a damaged file once", async () => {
     await second.close();
   }
 });
+
+test("cancel aborts shell.replace during initial workspaces and queue loading", async () => {
+  for (const stage of ["workspaces", "queue"] as const) {
+    const base = join(lab.base, `cancel-replace-${stage}`);
+    let reached!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    let signalAborted = false;
+    let closed = false;
+    const manager = new ConnectionManager(openTestHost, {
+      store: new ProfileStore(join(base, "connections.json")),
+      shell: new ShellController(new UiStateStore(join(base, "ui.json"))),
+      cwd: lab.base,
+      env: lab.env(),
+      prompts: { trust: () => true, prompt: () => LAB_PASSWORD },
+      decorate: (src) => ({
+        ...src,
+        workspaces:
+          stage === "workspaces"
+            ? (signal) => {
+                reached();
+                return new Promise((_resolve, reject) => {
+                  signal.addEventListener(
+                    "abort",
+                    () => {
+                      signalAborted = true;
+                      reject(signal.reason);
+                    },
+                    { once: true },
+                  );
+                });
+              }
+            : async () => [{ client: "ws-one", Root: base }],
+        queue:
+          stage === "queue"
+            ? (_workspace, signal) => {
+                reached();
+                return new Promise((_resolve, reject) => {
+                  signal.addEventListener(
+                    "abort",
+                    () => {
+                      signalAborted = true;
+                      reject(signal.reason);
+                    },
+                    { once: true },
+                  );
+                });
+              }
+            : src.queue,
+        close: async () => {
+          closed = true;
+          await src.close();
+        },
+      }),
+    });
+    try {
+      await manager.discover();
+      const opening = manager.open("discovered");
+      await waiting;
+      expect(manager.getSnapshot().connecting).toBe(true);
+      manager.cancel();
+      expect(await opening).toBeUndefined();
+      expect(signalAborted).toBe(true);
+      expect(closed).toBe(true);
+      expect(manager.getSnapshot()).toMatchObject({
+        connecting: false,
+        session: undefined,
+        current: undefined,
+        error: undefined,
+      });
+      expect(manager.getSnapshot().statuses.discovered).toBe("not connected");
+    } finally {
+      await manager.close();
+    }
+  }
+}, 60_000);

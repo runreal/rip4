@@ -427,3 +427,72 @@ test("the review heading names a change opened from history, not only queue rows
   expect(shell.getSnapshot().reviewing).toMatchObject({ label: "Change 9 (shelved)", title: "" });
   await shell.close();
 });
+
+test("replace aborts in-flight workspace and queue loads when its signal aborts", async () => {
+  const shell = new ShellController(await state());
+  try {
+    let workspacesAborted = false;
+    let workspacesStarted!: () => void;
+    const waitingWorkspaces = new Promise<void>((resolve) => {
+      workspacesStarted = resolve;
+    });
+    const abortWorkspaces = new AbortController();
+    const loadingWorkspaces = shell.replace(
+      source({
+        workspaces(signal) {
+          workspacesStarted();
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                workspacesAborted = true;
+                reject(signal.reason);
+              },
+              { once: true },
+            );
+          });
+        },
+      }),
+      abortWorkspaces.signal,
+    );
+    await waitingWorkspaces;
+    abortWorkspaces.abort();
+    await expect(loadingWorkspaces).rejects.toMatchObject({ name: "AbortError" });
+    expect(workspacesAborted).toBe(true);
+    expect(shell.getSnapshot().error).toBeUndefined();
+
+    let queueAborted = false;
+    let queueStarted!: () => void;
+    const waitingQueue = new Promise<void>((resolve) => {
+      queueStarted = resolve;
+    });
+    const abortQueue = new AbortController();
+    const loadingQueue = shell.replace(
+      source({
+        key: "profile:port:me:queue",
+        queue(_workspace, signal) {
+          queueStarted();
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                queueAborted = true;
+                reject(signal.reason);
+              },
+              { once: true },
+            );
+          });
+        },
+      }),
+      abortQueue.signal,
+    );
+    await waitingQueue;
+    abortQueue.abort();
+    await expect(loadingQueue).rejects.toMatchObject({ name: "AbortError" });
+    expect(queueAborted).toBe(true);
+    expect(shell.getSnapshot().error).toBeUndefined();
+    expect(shell.getSnapshot().status).not.toBe("ready");
+  } finally {
+    await shell.close();
+  }
+});

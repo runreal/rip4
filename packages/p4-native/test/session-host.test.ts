@@ -1,12 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
 // Session host behaviour against the real p4d: lanes, time-based flushing,
 // cancellation that the native call cannot see, and the record size bound.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
-import { collect, laneFor, P4, type ConnectionSettings } from "@rip4/p4";
-import { LabServer, seed } from "@rip4/testkit";
+import { collect, laneFor, P4, P4CommandError, authIssue, type ConnectionSettings } from "@rip4/p4";
+import { LAB_PASSWORD, LabServer, seed } from "@rip4/testkit";
 import { openTestHost } from "./fixture-host.ts";
 
 let server: LabServer;
@@ -365,5 +365,82 @@ test("reused per-owner control buffers cleanly handle burst sequential and queue
     }
   } finally {
     await transport.close();
+  }
+}, 30000);
+
+test("browser SSO (HandleUrl) stops p4 login immediately with an SSO error instead of hanging", async () => {
+  const ssoServer = await LabServer.start({ secure: true });
+  try {
+    await ssoServer.p4(["trust", "-y"]);
+    await ssoServer.p4(["login"], { stdin: `${LAB_PASSWORD}\n` });
+    await ssoServer.p4(["configure", "set", "server.extensions.allow.unsigned=1"]);
+    await ssoServer.p4(["configure", "set", "auth.sso.nonldap=1"]);
+    const extDir = join(ssoServer.base, "sso-ext");
+    await ssoServer.p4(["extension", "--sample", extDir], { cwd: ssoServer.base });
+    writeFileSync(
+      join(extDir, "main.lua"),
+      [
+        'package.path = Helix.Core.Server.GetArchDirFileName("?.lua")',
+        "function GlobalConfigFields() return {} end",
+        "function InstanceConfigFields() return {} end",
+        'function InstanceConfigEvents() return { ["auth-pre-sso"] = "auth", ["auth-check-sso"] = "auth" } end',
+        'function AuthPreSSO() return true, "unused", "https://sso.example.test/login", false end',
+        "function AuthCheckSSO()",
+        "  local deadline = os.time() + 15",
+        "  while os.time() < deadline do end",
+        '  return false, "timed out waiting for SSO"',
+        "end",
+        "",
+      ].join("\n"),
+    );
+    await ssoServer.p4(["extension", "--package", extDir], { cwd: ssoServer.base });
+    const pkg = join(ssoServer.base, "sso-ext.p4-extension");
+    await ssoServer.p4(["extension", "--install", pkg, "--allow-unsigned", "-y"]);
+    const manifest = JSON.parse(readFileSync(join(extDir, "manifest.json"), "utf8")) as {
+      namespace: string;
+      name: string;
+    };
+    const extKey = `${manifest.namespace}::${manifest.name}`;
+    const globalSpec = (
+      await ssoServer.p4(["extension", "--configure", extKey, "-o"])
+    ).stdout.replaceAll("sampleExtensionsUser", "dev");
+    await ssoServer.p4(["extension", "--configure", extKey, "-i"], {
+      stdin: globalSpec,
+    });
+    const instSpec = (
+      await ssoServer.p4(["extension", "--configure", extKey, "--name", "sso-fixture-inst", "-o"])
+    ).stdout;
+    await ssoServer.p4(["extension", "--configure", extKey, "--name", "sso-fixture-inst", "-i"], {
+      stdin: instSpec,
+    });
+    await ssoServer.restart();
+    const ssoTransport = openTestHost({
+      port: ssoServer.p4port,
+      user: "dev",
+      env: { ...ssoServer.env({ user: "dev" }), P4TICKETS: join(ssoServer.base, "sso-tickets") },
+    });
+    try {
+      const p4 = new P4(ssoTransport);
+      const startedAt = performance.now();
+      let caught: unknown;
+      try {
+        await p4.run("login", []);
+      } catch (error) {
+        caught = error;
+      }
+      const elapsed = performance.now() - startedAt;
+      expect(caught).toBeInstanceOf(P4CommandError);
+      const err = caught as P4CommandError;
+      expect(err.message).toContain("rip4: Perforce SSO requires your usual Perforce login tool.");
+      expect(err.messages.some((m) => authIssue(m) === "sso")).toBe(true);
+      // Must abort promptly instead of waiting 15 s for AuthCheckSSO.
+      expect(elapsed).toBeLessThan(5000);
+      // The worker cleanly reset the dropped connection, so subsequent commands work.
+      expect((await p4.info()).userName).toBe("dev");
+    } finally {
+      await ssoTransport.close();
+    }
+  } finally {
+    await ssoServer.stop();
   }
 }, 30000);

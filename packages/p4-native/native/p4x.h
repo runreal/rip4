@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-#define P4X_ABI_VERSION 5
+#define P4X_ABI_VERSION 6
 #if defined(_WIN32)
 #define P4X_API __declspec(dllexport)
 #else
@@ -94,6 +94,7 @@ enum {
     P4X_RUN_DISCONNECTED = 1,
     P4X_RUN_CANCELLED = 2,
     P4X_RUN_OVERSIZE = 3, /* one output record exceeded the bound; the command was stopped */
+    P4X_RUN_STOPPED = 4,  /* shim stopped the command after flushing its error; connection dropped */
 };
 
 /* Commands and packed args are NUL-terminated byte strings; input has an

@@ -386,7 +386,7 @@ export async function connect(
         signal.removeEventListener("abort", abort);
       }
     }
-    const info = await unauthenticated.info();
+    const info = await unauthenticated.withSignal(signal).info();
     // The fingerprint keys local per-server state; an unreadable trust file never blocks connecting.
     fingerprint ??= await trustedFingerprint(unauthenticated, port, signal).catch(() => undefined);
     signal.throwIfAborted();

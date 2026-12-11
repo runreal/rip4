@@ -248,6 +248,7 @@ export class ConnectionManager {
       await this.shell.close();
       this.set({ session: undefined, current: undefined });
       const { settings } = await this.resolve(explicit);
+      if (this.closed || abort.signal.aborted) throw new DOMException("Cancelled", "AbortError");
       const injected = this.options.prompts;
       const prompts: ConnectionPrompts = {
         trust: injected?.trust ?? this.prompts.trust,
@@ -264,7 +265,10 @@ export class ConnectionManager {
       });
       // The shell takes the session before the row says it is open; if it
       // cannot, or the attempt was cancelled meanwhile, nothing stays open.
-      await this.shell.replace(this.options.decorate ? this.options.decorate(source, row) : source);
+      await this.shell.replace(
+        this.options.decorate ? this.options.decorate(source, row) : source,
+        abort.signal,
+      );
       if (this.closed || abort.signal.aborted) throw new DOMException("Cancelled", "AbortError");
       this.set({ session, current: row.id });
       this.status(row.id, session.status);
@@ -278,8 +282,9 @@ export class ConnectionManager {
         await this.shell.replace().catch(() => {});
         await session.close().catch(() => {});
       }
-      if (!cancelled(cause)) this.fail(cause);
-      this.status(row.id, connectionFailureStatus(cause));
+      const aborted = abort.signal.aborted || cancelled(cause);
+      if (!aborted) this.fail(cause);
+      this.status(row.id, aborted ? "not connected" : connectionFailureStatus(cause));
       return undefined;
     } finally {
       this.operation = undefined;

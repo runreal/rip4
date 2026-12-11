@@ -86,7 +86,9 @@ port.on("message", (data: Task | { shutdown: true }) => {
           return undefined;
         },
       );
-      if (status !== RunStatus.Complete) {
+      if (status === RunStatus.Stopped) {
+        connection.reset();
+      } else if (status !== RunStatus.Complete) {
         connection.reset();
         if (status === RunStatus.Oversize)
           throw new Error(
