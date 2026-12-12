@@ -28,7 +28,7 @@ import {
 import { printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
-import { onSurface } from "../modal-chrome.ts";
+import { onSurface, wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 export interface AiJumpTarget {
@@ -294,7 +294,7 @@ export function createAiReviewPanel(
           },
         ),
     );
-    frame.traps.push((key: Key) => {
+    wrapTopLayerKeys(frame, (key: Key) => {
       if (matchesShortcut(key, "escape")) {
         mode = "review";
         return true;
@@ -448,7 +448,7 @@ export function createAiReviewPanel(
           },
         ),
     );
-    frame.traps.push((key: Key) => {
+    wrapTopLayerKeys(frame, (key: Key) => {
       if (matchesShortcut(key, "escape")) {
         if (snap.asking) shell.ai.cancel();
         mode = undefined;
@@ -664,7 +664,7 @@ export function createAiReviewPanel(
           },
         ),
     );
-    frame.traps.push((key: Key) => {
+    wrapTopLayerKeys(frame, (key: Key) => {
       if (matchesShortcut(key, "escape")) {
         mode = "review";
         return true;
@@ -1082,7 +1082,7 @@ export function createAiReviewPanel(
         ),
     );
 
-    frame.traps.push((key: Key) => {
+    wrapTopLayerKeys(frame, (key: Key) => {
       if (confirmClear) {
         if (key.text === "y") {
           confirmClear = false;

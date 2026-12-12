@@ -27,6 +27,7 @@ import {
 import { parseNoteScopeInput, printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
+import { wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 const NOTE_KINDS: readonly NoteKind[] = ["comment", "suggestion", "concern"];
@@ -382,17 +383,14 @@ export function createNotesAndRevisionsPanel(
           ),
       );
 
-      const trap = frame.traps.pop();
-      if (trap) {
-        frame.traps.push((key: Key) => {
-          if (key.name === "char" && key.alone && key.text === " ") {
-            const cur = revisions[revIndex];
-            if (cur) pickedFirst = pickedFirst?.revision === cur.revision ? undefined : cur;
-            return true;
-          }
-          return trap(key);
-        });
-      }
+      wrapTopLayerKeys(frame, (key: Key, trap) => {
+        if (key.name === "char" && key.alone && key.text === " ") {
+          const cur = revisions[revIndex];
+          if (cur) pickedFirst = pickedFirst?.revision === cur.revision ? undefined : cur;
+          return true;
+        }
+        return trap(key);
+      });
       return;
     }
 
@@ -671,98 +669,30 @@ export function createNotesAndRevisionsPanel(
         ),
     );
 
-    const trap = frame.traps.pop();
-    if (trap) {
-      frame.traps.push((key: Key) => {
-        if (exported !== undefined) {
-          if (matchesShortcut(key, "y")) {
-            cb.onCopy?.(exported, "Copied exported notes");
-            status = "Copied exported notes to clipboard.";
-            exported = undefined;
-            return true;
-          }
-          if (key.name === "escape") {
-            exported = undefined;
-            return true;
-          }
+    wrapTopLayerKeys(frame, (key: Key, trap) => {
+      if (exported !== undefined) {
+        if (matchesShortcut(key, "y")) {
+          cb.onCopy?.(exported, "Copied exported notes");
+          status = "Copied exported notes to clipboard.";
+          exported = undefined;
           return true;
         }
-        if (confirmDelete) {
-          if (matchesShortcut(key, "y")) {
-            const target = confirmDelete;
-            confirmDelete = undefined;
-            void shell.notes
-              .write({ action: "delete", id: target.threadId, message: target.messageId })
-              .then(
-                () => {
-                  cb.onNotesChanged?.();
-                  return loadNotes(frame);
-                },
-                (err: unknown) => {
-                  errorText = err instanceof Error ? err.message : String(err);
-                },
-              )
-              .finally(() => frame.redraw());
-            return true;
-          }
-          if (matchesShortcut(key, "n") || key.name === "escape") {
-            confirmDelete = undefined;
-            return true;
-          }
+        if (key.name === "escape") {
+          exported = undefined;
           return true;
         }
-        if (composer) {
-          if (key.name === "escape") {
-            composer = undefined;
-            return true;
-          }
-          if (matchesShortcut(key, "ctrl+s")) {
-            submitComposer(frame);
-            return true;
-          }
-          if (composer.kind === "add" && matchesCommand(key, "notes.kind", bindings)) {
-            const next = (NOTE_KINDS.indexOf(composer.noteKind) + 1) % NOTE_KINDS.length;
-            composer.noteKind = NOTE_KINDS[next]!;
-            return true;
-          }
-          return trap(key);
-        }
-        const cur = rows[noteIndex];
-        if (matchesCommand(key, "notes.add", bindings)) {
-          composer = { kind: "add", scope: defaultAddScope, noteKind: "comment", value: "" };
-          return true;
-        }
-        if (cur && matchesCommand(key, "notes.reply", bindings)) {
-          composer = { kind: "reply", threadId: cur.id, value: "" };
-          return true;
-        }
-        if (cur && cur.messages[0] && matchesCommand(key, "notes.edit", bindings)) {
-          const msg = cur.messages[cur.messages.length - 1]!;
-          composer = { kind: "edit", threadId: cur.id, messageId: msg.id, value: msg.text };
-          return true;
-        }
-        if (cur && matchesCommand(key, "notes.resolve", bindings)) {
+        return true;
+      }
+      if (confirmDelete) {
+        if (matchesShortcut(key, "y")) {
+          const target = confirmDelete;
+          confirmDelete = undefined;
           void shell.notes
-            .write({ action: "resolve", id: cur.id, resolved: !cur.resolved })
-            .then(() => {
-              cb.onNotesChanged?.();
-              return loadNotes(frame);
-            })
-            .finally(() => frame.redraw());
-          return true;
-        }
-        if (cur && cur.messages[0] && matchesCommand(key, "notes.delete", bindings)) {
-          confirmDelete = { threadId: cur.id, messageId: cur.messages[0].id };
-          return true;
-        }
-        const exportMd = matchesCommand(key, "notes.markdown", bindings);
-        const exportTxt = !exportMd && matchesCommand(key, "notes.text", bindings);
-        if (exportMd || exportTxt) {
-          void shell.notes
-            .export(exportMd ? "markdown" : "text")
+            .write({ action: "delete", id: target.threadId, message: target.messageId })
             .then(
-              (out) => {
-                exported = out;
+              () => {
+                cb.onNotesChanged?.();
+                return loadNotes(frame);
               },
               (err: unknown) => {
                 errorText = err instanceof Error ? err.message : String(err);
@@ -771,9 +701,74 @@ export function createNotesAndRevisionsPanel(
             .finally(() => frame.redraw());
           return true;
         }
+        if (matchesShortcut(key, "n") || key.name === "escape") {
+          confirmDelete = undefined;
+          return true;
+        }
+        return true;
+      }
+      if (composer) {
+        if (key.name === "escape") {
+          composer = undefined;
+          return true;
+        }
+        if (matchesShortcut(key, "ctrl+s")) {
+          submitComposer(frame);
+          return true;
+        }
+        if (composer.kind === "add" && matchesCommand(key, "notes.kind", bindings)) {
+          const next = (NOTE_KINDS.indexOf(composer.noteKind) + 1) % NOTE_KINDS.length;
+          composer.noteKind = NOTE_KINDS[next]!;
+          return true;
+        }
         return trap(key);
-      });
-    }
+      }
+      const cur = rows[noteIndex];
+      if (matchesCommand(key, "notes.add", bindings)) {
+        composer = { kind: "add", scope: defaultAddScope, noteKind: "comment", value: "" };
+        return true;
+      }
+      if (cur && matchesCommand(key, "notes.reply", bindings)) {
+        composer = { kind: "reply", threadId: cur.id, value: "" };
+        return true;
+      }
+      if (cur && cur.messages[0] && matchesCommand(key, "notes.edit", bindings)) {
+        const msg = cur.messages[cur.messages.length - 1]!;
+        composer = { kind: "edit", threadId: cur.id, messageId: msg.id, value: msg.text };
+        return true;
+      }
+      if (cur && matchesCommand(key, "notes.resolve", bindings)) {
+        void shell.notes
+          .write({ action: "resolve", id: cur.id, resolved: !cur.resolved })
+          .then(() => {
+            cb.onNotesChanged?.();
+            return loadNotes(frame);
+          })
+          .finally(() => frame.redraw());
+        return true;
+      }
+      if (cur && cur.messages[0] && matchesCommand(key, "notes.delete", bindings)) {
+        confirmDelete = { threadId: cur.id, messageId: cur.messages[0].id };
+        return true;
+      }
+      const exportMd = matchesCommand(key, "notes.markdown", bindings);
+      const exportTxt = !exportMd && matchesCommand(key, "notes.text", bindings);
+      if (exportMd || exportTxt) {
+        void shell.notes
+          .export(exportMd ? "markdown" : "text")
+          .then(
+            (out) => {
+              exported = out;
+            },
+            (err: unknown) => {
+              errorText = err instanceof Error ? err.message : String(err);
+            },
+          )
+          .finally(() => frame.redraw());
+        return true;
+      }
+      return trap(key);
+    });
   }
 
   return {

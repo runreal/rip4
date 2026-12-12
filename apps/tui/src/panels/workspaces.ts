@@ -28,7 +28,7 @@ import {
 import { printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
-import { drawDropShadow, drawKeyHints, onSurface } from "../modal-chrome.ts";
+import { drawDropShadow, drawKeyHints, onSurface, wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 export interface WorkspacesPanel {
@@ -780,27 +780,24 @@ export function createWorkspacesPanel(
           ),
       );
 
-      const trap = frame.traps.pop();
-      if (trap) {
-        frame.traps.push((key: Key) => {
-          if (pendingEdit) {
-            if (matchesShortcut(key, "y")) {
-              applyEdit(pendingEdit, true);
-              return true;
-            }
-            if (matchesShortcut(key, "n") || key.name === "escape") {
-              pendingEdit = undefined;
-              return true;
-            }
+      wrapTopLayerKeys(frame, (key: Key, trap) => {
+        if (pendingEdit) {
+          if (matchesShortcut(key, "y")) {
+            applyEdit(pendingEdit, true);
             return true;
           }
-          if (matchesShortcut(key, "ctrl+s")) {
-            prepareEdit();
+          if (matchesShortcut(key, "n") || key.name === "escape") {
+            pendingEdit = undefined;
             return true;
           }
-          return trap(key);
-        });
-      }
+          return true;
+        }
+        if (matchesShortcut(key, "ctrl+s")) {
+          prepareEdit();
+          return true;
+        }
+        return trap(key);
+      });
       return;
     }
 
@@ -923,66 +920,63 @@ export function createWorkspacesPanel(
         ),
     );
 
-    const trap = frame.traps.pop();
-    if (trap) {
-      frame.traps.push((key: Key) => {
-        if (confirmDelete) {
-          if (matchesShortcut(key, "y")) {
-            const target = confirmDelete;
-            confirmDelete = undefined;
-            const svc = shell.workspaceService;
-            if (svc) {
-              busy = true;
-              void svc
-                .remove(target)
-                .then(
-                  () => {
-                    status = `Deleted workspace ${target}`;
-                    shell.refresh();
-                  },
-                  (err: unknown) => {
-                    errorText = err instanceof Error ? err.message : String(err);
-                  },
-                )
-                .finally(() => {
-                  busy = false;
-                  frame.redraw();
-                });
-            }
-            return true;
-          }
-          if (matchesShortcut(key, "n") || key.name === "escape") {
-            confirmDelete = undefined;
-            return true;
+    wrapTopLayerKeys(frame, (key: Key, trap) => {
+      if (confirmDelete) {
+        if (matchesShortcut(key, "y")) {
+          const target = confirmDelete;
+          confirmDelete = undefined;
+          const svc = shell.workspaceService;
+          if (svc) {
+            busy = true;
+            void svc
+              .remove(target)
+              .then(
+                () => {
+                  status = `Deleted workspace ${target}`;
+                  shell.refresh();
+                },
+                (err: unknown) => {
+                  errorText = err instanceof Error ? err.message : String(err);
+                },
+              )
+              .finally(() => {
+                busy = false;
+                frame.redraw();
+              });
           }
           return true;
         }
-        if (matchesCommand(key, "workspaces.new", bindings)) {
-          openCreate();
+        if (matchesShortcut(key, "n") || key.name === "escape") {
+          confirmDelete = undefined;
           return true;
         }
-        if (matchesCommand(key, "workspaces.edit", bindings)) {
-          const ws = list[index];
-          if (ws) openEditor(ws.client, frame);
-          return true;
-        }
-        if (matchesCommand(key, "workspaces.sync", bindings)) {
-          close();
-          onSync();
-          return true;
-        }
-        if (matchesCommand(key, "workspaces.streams", bindings)) {
-          openStreams(frame);
-          return true;
-        }
-        if (matchesCommand(key, "workspaces.delete", bindings)) {
-          const ws = list[index];
-          if (ws) confirmDelete = ws.client;
-          return true;
-        }
-        return trap(key);
-      });
-    }
+        return true;
+      }
+      if (matchesCommand(key, "workspaces.new", bindings)) {
+        openCreate();
+        return true;
+      }
+      if (matchesCommand(key, "workspaces.edit", bindings)) {
+        const ws = list[index];
+        if (ws) openEditor(ws.client, frame);
+        return true;
+      }
+      if (matchesCommand(key, "workspaces.sync", bindings)) {
+        close();
+        onSync();
+        return true;
+      }
+      if (matchesCommand(key, "workspaces.streams", bindings)) {
+        openStreams(frame);
+        return true;
+      }
+      if (matchesCommand(key, "workspaces.delete", bindings)) {
+        const ws = list[index];
+        if (ws) confirmDelete = ws.client;
+        return true;
+      }
+      return trap(key);
+    });
   }
 
   return {

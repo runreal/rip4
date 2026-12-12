@@ -8,6 +8,7 @@ import {
 } from "@rip4/core";
 import { center, Dialog, Input, matchesShortcut, ScrollArea, text, wrap, type Frame } from "tui";
 import { printable } from "./diff-rows.ts";
+import { wrapTopLayerKeys } from "./modal-chrome.ts";
 
 const fields = {
   folder: "Folder (empty for whole workspace)",
@@ -196,23 +197,21 @@ export function createSyncView(shell: ShellController) {
           },
         ),
     );
-    const trap = frame.traps.pop();
-    if (trap)
-      frame.traps.push((key) => {
-        if (plan && matchesShortcut(key, "n")) {
-          close();
-          return true;
-        }
-        if (plan && matchesShortcut(key, "y")) {
-          if (canConfirm) void apply(frame);
-          return true;
-        }
-        if (operation !== undefined && matchesShortcut(key, "x")) {
-          shell.operations.cancel(operation);
-          return true;
-        }
-        return trap(key);
-      });
+    wrapTopLayerKeys(frame, (key, trap) => {
+      if (plan && matchesShortcut(key, "n")) {
+        close();
+        return true;
+      }
+      if (plan && matchesShortcut(key, "y")) {
+        if (canConfirm) void apply(frame);
+        return true;
+      }
+      if (operation !== undefined && matchesShortcut(key, "x")) {
+        shell.operations.cancel(operation);
+        return true;
+      }
+      return trap(key);
+    });
   }
 
   return { open, draw };

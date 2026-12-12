@@ -30,6 +30,7 @@ import {
 import { printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
+import { wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 const SCOPES: readonly ChangelistScope[] = ["workspace", "mine", "shared"];
@@ -607,190 +608,187 @@ export function createChangelistsPanel(
         ),
     );
 
-    const trap = frame.traps.pop();
-    if (trap) {
-      frame.traps.push((key: Key) => {
-        if (confirmPlan) {
-          if (matchesShortcut(key, "y")) {
-            void applyConfirm(frame);
-            return true;
-          }
-          if (matchesShortcut(key, "n") || key.name === "escape") {
-            confirmPlan = undefined;
-            return true;
-          }
+    wrapTopLayerKeys(frame, (key: Key, trap) => {
+      if (confirmPlan) {
+        if (matchesShortcut(key, "y")) {
+          void applyConfirm(frame);
           return true;
         }
-        if (prompt) {
-          if (key.name === "escape") {
-            prompt = undefined;
-            return true;
-          }
-          return trap(key);
-        }
-        if (
-          matchesCommand(key, "changelists.scope", bindings) &&
-          !frame.focused.startsWith("cl-prompt")
-        ) {
-          const nextIdx = (SCOPES.indexOf(scope) + 1) % SCOPES.length;
-          scope = SCOPES[nextIdx]!;
-          rowIndex = 0;
-          fileIndex = 0;
-          void loadRows(frame);
+        if (matchesShortcut(key, "n") || key.name === "escape") {
+          confirmPlan = undefined;
           return true;
         }
-        if (
-          key.name === "right" ||
-          (key.name === "char" &&
-            key.alone &&
-            key.text === "l" &&
-            frame.focused.startsWith("cl-list/"))
-        ) {
-          const fTarget = frame.focusables.find((p) => p.id.startsWith("cl-files/"));
-          if (fTarget) frame.focused = fTarget.id;
+        return true;
+      }
+      if (prompt) {
+        if (key.name === "escape") {
+          prompt = undefined;
           return true;
         }
-        if (
-          key.name === "left" ||
-          (key.name === "char" &&
-            key.alone &&
-            key.text === "h" &&
-            frame.focused.startsWith("cl-files/"))
-        ) {
-          const lTarget = frame.focusables.find((p) => p.id.startsWith("cl-list/"));
-          if (lTarget) frame.focused = lTarget.id;
-          return true;
-        }
-        if (matchesCommand(key, "changelists.refresh", bindings)) {
-          void loadRows(frame);
-          return true;
-        }
-        if (matchesCommand(key, "changelists.shelf", bindings)) {
-          showShelf = !showShelf;
-          void loadFiles(frame);
-          return true;
-        }
-        if (
-          matchesCommand(key, "changelists.toggle", bindings) &&
-          frame.focused.startsWith("cl-files/")
-        ) {
-          const f = files[fileIndex];
-          if (f) {
-            if (selectedKeys.has(f.identity.key)) selectedKeys.delete(f.identity.key);
-            else selectedKeys.add(f.identity.key);
-          }
-          return true;
-        }
-        if (
-          matchesCommand(key, "changelists.select-all", bindings) &&
-          frame.focused.startsWith("cl-files/")
-        ) {
-          if (selectedKeys.size === files.length) selectedKeys.clear();
-          else selectedKeys = new Set(files.map((f) => f.identity.key));
-          return true;
-        }
-        if (matchesCommand(key, "changelists.new", bindings)) {
-          prompt = { kind: "create", value: "", title: "New changelist description:" };
-          return true;
-        }
-        if (matchesCommand(key, "changelists.edit", bindings)) {
-          const row = currentRow();
-          const c = ctx();
-          if (row && c) {
-            try {
-              const num = editableChange(row, {
-                client: c.workspace.client,
-                user: shell.getSnapshot().user,
-              });
-              prompt = {
-                kind: "edit",
-                change: num,
-                value: row.description.trim(),
-                title: `Edit changelist ${num} description:`,
-              };
-            } catch (err) {
-              errorText = err instanceof Error ? err.message : String(err);
-            }
-          }
-          return true;
-        }
-        if (matchesCommand(key, "changelists.delete", bindings)) {
-          const row = currentRow();
-          const c = ctx();
-          if (row && c) {
-            try {
-              const num = editableChange(row, {
-                client: c.workspace.client,
-                user: shell.getSnapshot().user,
-              });
-              void runEdit(frame, { kind: "delete", change: num });
-            } catch (err) {
-              errorText = err instanceof Error ? err.message : String(err);
-            }
-          }
-          return true;
-        }
-        if (matchesCommand(key, "changelists.review", bindings)) {
-          const row = currentRow();
-          const c = ctx();
-          if (row && c) {
-            const shelf = scope === "shared" || (showShelf && row.shelf);
-            const src = reviewSourceFor(row, { shelf, client: c.workspace.client });
-            close();
-            void shell.openReview(src);
-            onOpenReview();
-          }
-          return true;
-        }
-        if (matchesCommand(key, "changelists.shelve", bindings)) {
-          void runFileAction(frame, "shelve");
-          return true;
-        }
-        if (matchesCommand(key, "changelists.unshelve", bindings)) {
-          void runFileAction(frame, "unshelve");
-          return true;
-        }
-        if (matchesCommand(key, "changelists.delete-shelf", bindings)) {
-          void runFileAction(frame, "delete-shelf", "default", selectedKeys.size === 0);
-          return true;
-        }
-        if (matchesCommand(key, "changelists.revert", bindings)) {
-          void runFileAction(frame, "revert");
-          return true;
-        }
-        if (matchesCommand(key, "changelists.revert-all", bindings)) {
-          void runFileAction(frame, "revert", "default", true);
-          return true;
-        }
-        if (matchesCommand(key, "changelists.revert-unchanged", bindings)) {
-          void runFileAction(frame, "revert-unchanged", "default", true);
-          return true;
-        }
-        if (matchesCommand(key, "changelists.move", bindings)) {
-          prompt = {
-            kind: "move",
-            value: "default",
-            title: "Move files to changelist (number or 'default'):",
-          };
-          return true;
-        }
-        if (
-          matchesCommand(key, "changelists.lock", bindings) &&
-          frame.focused.startsWith("cl-files/")
-        ) {
-          void runFileAction(frame, "lock");
-          return true;
-        }
-        if (matchesCommand(key, "changelists.unlock", bindings)) {
-          void runFileAction(frame, "unlock");
-          return true;
-        }
-        // Keep `ownsChange` and `actsOnShelf` unused-free by validating if needed
-        void ownsChange;
-        void actsOnShelf;
         return trap(key);
-      });
-    }
+      }
+      if (
+        matchesCommand(key, "changelists.scope", bindings) &&
+        !frame.focused.startsWith("cl-prompt")
+      ) {
+        const nextIdx = (SCOPES.indexOf(scope) + 1) % SCOPES.length;
+        scope = SCOPES[nextIdx]!;
+        rowIndex = 0;
+        fileIndex = 0;
+        void loadRows(frame);
+        return true;
+      }
+      if (
+        key.name === "right" ||
+        (key.name === "char" &&
+          key.alone &&
+          key.text === "l" &&
+          frame.focused.startsWith("cl-list/"))
+      ) {
+        const fTarget = frame.focusables.find((p) => p.id.startsWith("cl-files/"));
+        if (fTarget) frame.focused = fTarget.id;
+        return true;
+      }
+      if (
+        key.name === "left" ||
+        (key.name === "char" &&
+          key.alone &&
+          key.text === "h" &&
+          frame.focused.startsWith("cl-files/"))
+      ) {
+        const lTarget = frame.focusables.find((p) => p.id.startsWith("cl-list/"));
+        if (lTarget) frame.focused = lTarget.id;
+        return true;
+      }
+      if (matchesCommand(key, "changelists.refresh", bindings)) {
+        void loadRows(frame);
+        return true;
+      }
+      if (matchesCommand(key, "changelists.shelf", bindings)) {
+        showShelf = !showShelf;
+        void loadFiles(frame);
+        return true;
+      }
+      if (
+        matchesCommand(key, "changelists.toggle", bindings) &&
+        frame.focused.startsWith("cl-files/")
+      ) {
+        const f = files[fileIndex];
+        if (f) {
+          if (selectedKeys.has(f.identity.key)) selectedKeys.delete(f.identity.key);
+          else selectedKeys.add(f.identity.key);
+        }
+        return true;
+      }
+      if (
+        matchesCommand(key, "changelists.select-all", bindings) &&
+        frame.focused.startsWith("cl-files/")
+      ) {
+        if (selectedKeys.size === files.length) selectedKeys.clear();
+        else selectedKeys = new Set(files.map((f) => f.identity.key));
+        return true;
+      }
+      if (matchesCommand(key, "changelists.new", bindings)) {
+        prompt = { kind: "create", value: "", title: "New changelist description:" };
+        return true;
+      }
+      if (matchesCommand(key, "changelists.edit", bindings)) {
+        const row = currentRow();
+        const c = ctx();
+        if (row && c) {
+          try {
+            const num = editableChange(row, {
+              client: c.workspace.client,
+              user: shell.getSnapshot().user,
+            });
+            prompt = {
+              kind: "edit",
+              change: num,
+              value: row.description.trim(),
+              title: `Edit changelist ${num} description:`,
+            };
+          } catch (err) {
+            errorText = err instanceof Error ? err.message : String(err);
+          }
+        }
+        return true;
+      }
+      if (matchesCommand(key, "changelists.delete", bindings)) {
+        const row = currentRow();
+        const c = ctx();
+        if (row && c) {
+          try {
+            const num = editableChange(row, {
+              client: c.workspace.client,
+              user: shell.getSnapshot().user,
+            });
+            void runEdit(frame, { kind: "delete", change: num });
+          } catch (err) {
+            errorText = err instanceof Error ? err.message : String(err);
+          }
+        }
+        return true;
+      }
+      if (matchesCommand(key, "changelists.review", bindings)) {
+        const row = currentRow();
+        const c = ctx();
+        if (row && c) {
+          const shelf = scope === "shared" || (showShelf && row.shelf);
+          const src = reviewSourceFor(row, { shelf, client: c.workspace.client });
+          close();
+          void shell.openReview(src);
+          onOpenReview();
+        }
+        return true;
+      }
+      if (matchesCommand(key, "changelists.shelve", bindings)) {
+        void runFileAction(frame, "shelve");
+        return true;
+      }
+      if (matchesCommand(key, "changelists.unshelve", bindings)) {
+        void runFileAction(frame, "unshelve");
+        return true;
+      }
+      if (matchesCommand(key, "changelists.delete-shelf", bindings)) {
+        void runFileAction(frame, "delete-shelf", "default", selectedKeys.size === 0);
+        return true;
+      }
+      if (matchesCommand(key, "changelists.revert", bindings)) {
+        void runFileAction(frame, "revert");
+        return true;
+      }
+      if (matchesCommand(key, "changelists.revert-all", bindings)) {
+        void runFileAction(frame, "revert", "default", true);
+        return true;
+      }
+      if (matchesCommand(key, "changelists.revert-unchanged", bindings)) {
+        void runFileAction(frame, "revert-unchanged", "default", true);
+        return true;
+      }
+      if (matchesCommand(key, "changelists.move", bindings)) {
+        prompt = {
+          kind: "move",
+          value: "default",
+          title: "Move files to changelist (number or 'default'):",
+        };
+        return true;
+      }
+      if (
+        matchesCommand(key, "changelists.lock", bindings) &&
+        frame.focused.startsWith("cl-files/")
+      ) {
+        void runFileAction(frame, "lock");
+        return true;
+      }
+      if (matchesCommand(key, "changelists.unlock", bindings)) {
+        void runFileAction(frame, "unlock");
+        return true;
+      }
+      // Keep `ownsChange` and `actsOnShelf` unused-free by validating if needed
+      void ownsChange;
+      void actsOnShelf;
+      return trap(key);
+    });
   }
 
   return { open, close, isOpen: () => openState, draw };

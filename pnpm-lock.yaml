@@ -27,8 +27,8 @@ importers:
         specifier: 1.65.1
         version: 1.65.1
       tui:
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.5.0
+        version: 0.5.0
       typescript:
         specifier: ^5.9.0
         version: 5.9.3
@@ -48,8 +48,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/p4-native
       tui:
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.5.0
+        version: 0.5.0
     devDependencies:
       '@rip4/testkit':
         specifier: workspace:*
@@ -1229,10 +1229,15 @@ packages:
     engines: {node: '>=16.20.0'}
     hasBin: true
 
-  tui@0.4.0:
-    resolution: {integrity: sha512-KCYFKi9KAxq8rR4804OLYUv07qEzs685jH9ozBydx5FhybkBN36Y0zeKShNx/1fG8GoopeK+8IRjtKc6BMVcGA==}
+  tui@0.5.0:
+    resolution: {integrity: sha512-3A/jxUEk+r4qx7UKhgHSYWXLvDACJ0f2jcYzNLKBwgjiF7wPoWPK/hc3x77nGobVxrG9iOIfjNHg9wdzQsJMsQ==}
     engines: {node: '>=24'}
     hasBin: true
+    peerDependencies:
+      scriptc: '>=0.5.1 <0.6.0'
+    peerDependenciesMeta:
+      scriptc:
+        optional: true
 
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
@@ -2161,7 +2166,7 @@ snapshots:
       '@tsrs/win32-arm64': 7.1.0-beta.tsrs7
       '@tsrs/win32-x64': 7.1.0-beta.tsrs7
 
-  tui@0.4.0: {}
+  tui@0.5.0: {}
 
   typescript@5.9.3: {}
 

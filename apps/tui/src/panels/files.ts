@@ -28,6 +28,7 @@ import {
 import { printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
+import { wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 export interface FilesPanel {
@@ -600,173 +601,170 @@ export function createFilesPanel(
         ),
     );
 
-    const trap = frame.traps.pop();
-    if (trap) {
-      frame.traps.push((key: Key) => {
-        if (confirmFile) {
-          if (matchesShortcut(key, "y")) {
-            void applyConfirmedFile(frame);
-            return true;
-          }
-          if (matchesShortcut(key, "n") || key.name === "escape") {
-            confirmFile = undefined;
-            return true;
-          }
+    wrapTopLayerKeys(frame, (key: Key, trap) => {
+      if (confirmFile) {
+        if (matchesShortcut(key, "y")) {
+          void applyConfirmedFile(frame);
           return true;
         }
-        if (confirmScan) {
-          if (matchesShortcut(key, "y")) {
-            void applyConfirmedScan(frame);
-            return true;
-          }
-          if (matchesShortcut(key, "n") || key.name === "escape") {
-            confirmScan = undefined;
-            return true;
-          }
+        if (matchesShortcut(key, "n") || key.name === "escape") {
+          confirmFile = undefined;
           return true;
         }
-        if (filtering) {
-          if (key.name === "escape") {
-            filtering = false;
-            return true;
-          }
-          return trap(key);
-        }
-        if (matchesCommand(key, "files.cancel", bindings) && loading) {
-          abort?.abort();
+        return true;
+      }
+      if (confirmScan) {
+        if (matchesShortcut(key, "y")) {
+          void applyConfirmedScan(frame);
           return true;
         }
-        if (mode === "scan") {
-          if (matchesCommand(key, "files.view", bindings)) {
-            mode = "browse";
-            void loadDir(frame);
-            return true;
-          }
-          if (matchesCommand(key, "files.toggle", bindings)) {
-            const item = scanResult?.rows[scanIndex];
-            if (item) {
-              if (scanSelected.has(item.key)) scanSelected.delete(item.key);
-              else scanSelected.add(item.key);
-            }
-            return true;
-          }
-          if (key.name === "char" && key.alone && key.text === "c") {
-            scanMode = scanMode === "reconcile" ? "clean" : "reconcile";
-            void runScan(frame);
-            return true;
-          }
-          if (matchesCommand(key, "files.refresh", bindings)) {
-            void runScan(frame);
-            return true;
-          }
-          if (matchesShortcut(key, "ctrl+a") && scanResult) {
-            if (scanSelected.size === scanResult.rows.length) scanSelected.clear();
-            else scanSelected = new Set(scanResult.rows.map((r) => r.key));
-            return true;
-          }
-          if (key.name === "enter" && scanResult && scanSelected.size > 0) {
-            const c = ctx();
-            if (c) {
-              try {
-                confirmScan = c.service.choose(scanResult, [...scanSelected], "default");
-              } catch (err) {
-                errorText = err instanceof Error ? err.message : String(err);
-              }
-            }
-            return true;
-          }
-          return trap(key);
+        if (matchesShortcut(key, "n") || key.name === "escape") {
+          confirmScan = undefined;
+          return true;
         }
-
-        // Browse keys
+        return true;
+      }
+      if (filtering) {
+        if (key.name === "escape") {
+          filtering = false;
+          return true;
+        }
+        return trap(key);
+      }
+      if (matchesCommand(key, "files.cancel", bindings) && loading) {
+        abort?.abort();
+        return true;
+      }
+      if (mode === "scan") {
         if (matchesCommand(key, "files.view", bindings)) {
-          view = view === "workspace" ? "depot" : "workspace";
-          trail = [undefined];
-          filter = "";
+          mode = "browse";
           void loadDir(frame);
           return true;
         }
-        if (matchesCommand(key, "files.up", bindings) && trail.length > 1) {
-          trail.pop();
-          filter = "";
-          void loadDir(frame);
+        if (matchesCommand(key, "files.toggle", bindings)) {
+          const item = scanResult?.rows[scanIndex];
+          if (item) {
+            if (scanSelected.has(item.key)) scanSelected.delete(item.key);
+            else scanSelected.add(item.key);
+          }
           return true;
         }
-        if (matchesCommand(key, "files.filter", bindings)) {
-          filtering = true;
+        if (key.name === "char" && key.alone && key.text === "c") {
+          scanMode = scanMode === "reconcile" ? "clean" : "reconcile";
+          void runScan(frame);
           return true;
         }
         if (matchesCommand(key, "files.refresh", bindings)) {
-          void loadDir(frame);
+          void runScan(frame);
           return true;
         }
-        if (matchesCommand(key, "files.scan", bindings)) {
-          openScan("reconcile", frame);
+        if (matchesShortcut(key, "ctrl+a") && scanResult) {
+          if (scanSelected.size === scanResult.rows.length) scanSelected.clear();
+          else scanSelected = new Set(scanResult.rows.map((r) => r.key));
           return true;
         }
-        if (matchesCommand(key, "files.clean", bindings)) {
-          openScan("clean", frame);
-          return true;
-        }
-        if (matchesCommand(key, "files.previous-page", bindings) && pageOffset > 0) {
-          pageOffset = Math.max(0, pageOffset - 500);
-          rowIndex = 0;
-          return true;
-        }
-        if (matchesCommand(key, "files.next-page", bindings)) {
-          const next = currentPage().next;
-          if (next !== undefined) {
-            pageOffset = next;
-            rowIndex = 0;
-          }
-          return true;
-        }
-        if (matchesCommand(key, "files.checkout", bindings)) {
-          void runFileIntent(frame, { kind: "edit", change: "default" });
-          return true;
-        }
-        if (matchesCommand(key, "files.add", bindings)) {
-          void runFileIntent(frame, { kind: "add", change: "default" });
-          return true;
-        }
-        if (matchesCommand(key, "files.delete", bindings)) {
-          void runFileIntent(frame, { kind: "delete", change: "default" });
-          return true;
-        }
-        if (matchesCommand(key, "files.revert", bindings)) {
-          void runFileIntent(frame, { kind: "revert" });
-          return true;
-        }
-        if (matchesCommand(key, "files.lock", bindings)) {
-          void runFileIntent(frame, { kind: "lock" });
-          return true;
-        }
-        if (matchesCommand(key, "files.unlock", bindings)) {
-          void runFileIntent(frame, { kind: "unlock" });
-          return true;
-        }
-        if (matchesCommand(key, "files.review", bindings)) {
-          const row = currentPage().rows[rowIndex];
+        if (key.name === "enter" && scanResult && scanSelected.size > 0) {
           const c = ctx();
-          if (row && row.kind === "file" && c) {
-            const ac = new AbortController();
-            void c.service.reviewSource(c.workspace, row, ac.signal).then(
-              (res) => {
-                close();
-                void shell.openReview(res.source, res.focus);
-                onOpenReview();
-              },
-              (err: unknown) => {
-                errorText = err instanceof Error ? err.message : String(err);
-                frame.redraw();
-              },
-            );
+          if (c) {
+            try {
+              confirmScan = c.service.choose(scanResult, [...scanSelected], "default");
+            } catch (err) {
+              errorText = err instanceof Error ? err.message : String(err);
+            }
           }
           return true;
         }
         return trap(key);
-      });
-    }
+      }
+
+      // Browse keys
+      if (matchesCommand(key, "files.view", bindings)) {
+        view = view === "workspace" ? "depot" : "workspace";
+        trail = [undefined];
+        filter = "";
+        void loadDir(frame);
+        return true;
+      }
+      if (matchesCommand(key, "files.up", bindings) && trail.length > 1) {
+        trail.pop();
+        filter = "";
+        void loadDir(frame);
+        return true;
+      }
+      if (matchesCommand(key, "files.filter", bindings)) {
+        filtering = true;
+        return true;
+      }
+      if (matchesCommand(key, "files.refresh", bindings)) {
+        void loadDir(frame);
+        return true;
+      }
+      if (matchesCommand(key, "files.scan", bindings)) {
+        openScan("reconcile", frame);
+        return true;
+      }
+      if (matchesCommand(key, "files.clean", bindings)) {
+        openScan("clean", frame);
+        return true;
+      }
+      if (matchesCommand(key, "files.previous-page", bindings) && pageOffset > 0) {
+        pageOffset = Math.max(0, pageOffset - 500);
+        rowIndex = 0;
+        return true;
+      }
+      if (matchesCommand(key, "files.next-page", bindings)) {
+        const next = currentPage().next;
+        if (next !== undefined) {
+          pageOffset = next;
+          rowIndex = 0;
+        }
+        return true;
+      }
+      if (matchesCommand(key, "files.checkout", bindings)) {
+        void runFileIntent(frame, { kind: "edit", change: "default" });
+        return true;
+      }
+      if (matchesCommand(key, "files.add", bindings)) {
+        void runFileIntent(frame, { kind: "add", change: "default" });
+        return true;
+      }
+      if (matchesCommand(key, "files.delete", bindings)) {
+        void runFileIntent(frame, { kind: "delete", change: "default" });
+        return true;
+      }
+      if (matchesCommand(key, "files.revert", bindings)) {
+        void runFileIntent(frame, { kind: "revert" });
+        return true;
+      }
+      if (matchesCommand(key, "files.lock", bindings)) {
+        void runFileIntent(frame, { kind: "lock" });
+        return true;
+      }
+      if (matchesCommand(key, "files.unlock", bindings)) {
+        void runFileIntent(frame, { kind: "unlock" });
+        return true;
+      }
+      if (matchesCommand(key, "files.review", bindings)) {
+        const row = currentPage().rows[rowIndex];
+        const c = ctx();
+        if (row && row.kind === "file" && c) {
+          const ac = new AbortController();
+          void c.service.reviewSource(c.workspace, row, ac.signal).then(
+            (res) => {
+              close();
+              void shell.openReview(res.source, res.focus);
+              onOpenReview();
+            },
+            (err: unknown) => {
+              errorText = err instanceof Error ? err.message : String(err);
+              frame.redraw();
+            },
+          );
+        }
+        return true;
+      }
+      return trap(key);
+    });
   }
 
   return { openBrowser, openScan, close, isOpen: () => openState, draw };

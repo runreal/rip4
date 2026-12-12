@@ -81,6 +81,7 @@ import {
   drawPill,
   drawRightAligned,
   onSurface,
+  wrapTopLayerKeys,
   type KeyHintItem,
 } from "./modal-chrome.ts";
 import { detectSyntaxLang } from "./syntax.ts";
@@ -868,14 +869,11 @@ export function createProtoView(options: ProtoOptions) {
     } else sync.draw(frame);
 
     // Ensure Ctrl+C always triggers graceful shutdown even inside dialogs
-    const trap = frame.traps.pop();
-    if (trap) {
-      frame.traps.push((key) => {
-        if (!matchesShortcut(key, "ctrl+c")) return trap(key);
-        options.onQuit();
-        return true;
-      });
-    }
+    wrapTopLayerKeys(frame, (key, trap) => {
+      if (!matchesShortcut(key, "ctrl+c")) return trap(key);
+      options.onQuit();
+      return true;
+    });
   }
 
   function paneBoxOptions(
@@ -2261,22 +2259,19 @@ export function createProtoView(options: ProtoOptions) {
           },
         ),
     );
-    const trap = frame.traps.pop();
-    if (trap) {
-      frame.traps.push((key) => {
-        if (matchesShortcut(key, "y")) {
-          const target = confirmRemoveProfile!;
-          confirmRemoveProfile = undefined;
-          run(profiles!.remove(target));
-          return true;
-        }
-        if (matchesShortcut(key, "n") || key.name === "escape") {
-          confirmRemoveProfile = undefined;
-          return true;
-        }
+    wrapTopLayerKeys(frame, (key) => {
+      if (matchesShortcut(key, "y")) {
+        const target = confirmRemoveProfile!;
+        confirmRemoveProfile = undefined;
+        run(profiles!.remove(target));
         return true;
-      });
-    }
+      }
+      if (matchesShortcut(key, "n") || key.name === "escape") {
+        confirmRemoveProfile = undefined;
+        return true;
+      }
+      return true;
+    });
   }
 
   function drawProfileEditor(frame: Frame, draft: NonNullable<typeof editor>, palette: Palette) {
@@ -2856,52 +2851,49 @@ export function createProtoView(options: ProtoOptions) {
         }),
     );
 
-    const trap = frame.traps.pop();
-    if (trap) {
-      frame.traps.push((key) => {
-        if (request.filtering) {
-          if (key.name === "escape") {
-            request.filtering = false;
-            request.filter = "";
-            request.index = 0;
-            request.rangeAnchor = undefined;
-            const target = frame.focusables.find((p) => p.id.startsWith("submitted-changes/"));
-            if (target) frame.focused = target.id;
-            return true;
-          }
-          return trap(key);
-        }
-        if (matchesCommandShortcut(key, "/")) {
-          request.filtering = true;
-          frame.focused = "submitted-history-filter/field";
+    wrapTopLayerKeys(frame, (key, trap) => {
+      if (request.filtering) {
+        if (key.name === "escape") {
+          request.filtering = false;
+          request.filter = "";
+          request.index = 0;
+          request.rangeAnchor = undefined;
+          const target = frame.focusables.find((p) => p.id.startsWith("submitted-changes/"));
+          if (target) frame.focused = target.id;
           return true;
         }
-        if (rows?.length) {
-          if (matchesShortcut(key, "shift+up") || matchesShortcut(key, "shift+down")) {
-            const delta = matchesShortcut(key, "shift+down") ? 1 : -1;
-            if (request.rangeAnchor === undefined) request.rangeAnchor = request.index;
-            request.index = Math.max(0, Math.min(rows.length - 1, request.index + delta));
-            return true;
-          }
-          if (matchesCommandShortcut(key, "shift+v")) {
-            request.rangeAnchor = request.rangeAnchor === undefined ? request.index : undefined;
-            return true;
-          }
-        }
-        if (key.name === "escape") {
-          if (request.rangeAnchor !== undefined) {
-            request.rangeAnchor = undefined;
-            return true;
-          }
-          if (request.filter) {
-            request.filter = "";
-            request.index = 0;
-            return true;
-          }
-        }
         return trap(key);
-      });
-    }
+      }
+      if (matchesCommandShortcut(key, "/")) {
+        request.filtering = true;
+        frame.focused = "submitted-history-filter/field";
+        return true;
+      }
+      if (rows?.length) {
+        if (matchesShortcut(key, "shift+up") || matchesShortcut(key, "shift+down")) {
+          const delta = matchesShortcut(key, "shift+down") ? 1 : -1;
+          if (request.rangeAnchor === undefined) request.rangeAnchor = request.index;
+          request.index = Math.max(0, Math.min(rows.length - 1, request.index + delta));
+          return true;
+        }
+        if (matchesCommandShortcut(key, "shift+v")) {
+          request.rangeAnchor = request.rangeAnchor === undefined ? request.index : undefined;
+          return true;
+        }
+      }
+      if (key.name === "escape") {
+        if (request.rangeAnchor !== undefined) {
+          request.rangeAnchor = undefined;
+          return true;
+        }
+        if (request.filter) {
+          request.filter = "";
+          request.index = 0;
+          return true;
+        }
+      }
+      return trap(key);
+    });
   }
 
   function selectedPendingChange(): SubmitTarget | undefined {

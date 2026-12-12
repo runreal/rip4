@@ -5,4 +5,4 @@ packages:
 runtimeOnFail: ignore
 pmOnFail: ignore
 minimumReleaseAgeExclude:
-  - tui@0.4.0
+  - tui@0.5.0

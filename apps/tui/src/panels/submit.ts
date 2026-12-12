@@ -37,6 +37,7 @@ import { diffRows, printable } from "../diff-rows.ts";
 import { drawUnifiedDiffRow } from "../diff-view.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
+import { wrapTopLayerKeys } from "../modal-chrome.ts";
 import { detectSyntaxLang } from "../syntax.ts";
 import type { Palette } from "../theme.ts";
 
@@ -1005,168 +1006,162 @@ export function createSubmitPanel(
         ),
     );
 
-    const trap = frame.traps.pop();
-    if (trap) {
-      frame.traps.push((key: Key) => {
-        if (manualPrompt) {
-          if (matchesShortcut(key, "y")) {
-            manualPrompt.settle(true);
-            return true;
-          }
-          if (matchesShortcut(key, "n") || key.name === "escape") {
-            manualPrompt.settle(false);
-            return true;
-          }
-          if (key.name === "char" && key.alone && (key.text === "[" || key.text === "]")) {
-            const len = manualPrompt.patches.length;
-            manualPrompt.side = (manualPrompt.side + (key.text === "]" ? 1 : len - 1)) % len;
+    wrapTopLayerKeys(frame, (key: Key, trap) => {
+      if (manualPrompt) {
+        if (matchesShortcut(key, "y")) {
+          manualPrompt.settle(true);
+          return true;
+        }
+        if (matchesShortcut(key, "n") || key.name === "escape") {
+          manualPrompt.settle(false);
+          return true;
+        }
+        if (key.name === "char" && key.alone && (key.text === "[" || key.text === "]")) {
+          const len = manualPrompt.patches.length;
+          manualPrompt.side = (manualPrompt.side + (key.text === "]" ? 1 : len - 1)) % len;
+          manualPrompt.cursor = 0;
+          return true;
+        }
+        if (key.name === "char" && key.alone && key.text >= "1" && key.text <= "3") {
+          const idx = Number(key.text) - 1;
+          if (idx < manualPrompt.patches.length) {
+            manualPrompt.side = idx;
             manualPrompt.cursor = 0;
-            return true;
           }
-          if (key.name === "char" && key.alone && key.text >= "1" && key.text <= "3") {
-            const idx = Number(key.text) - 1;
-            if (idx < manualPrompt.patches.length) {
-              manualPrompt.side = idx;
-              manualPrompt.cursor = 0;
-            }
-            return true;
-          }
-          return trap(key);
-        }
-        if (confirmResolve) {
-          if (matchesShortcut(key, "y")) {
-            void runResolve(frame, confirmResolve.mode, true);
-            return true;
-          }
-          if (matchesShortcut(key, "n") || key.name === "escape") {
-            confirmResolve = undefined;
-            return true;
-          }
-          return true;
-        }
-        if (submitPlan) {
-          if (matchesShortcut(key, "y")) {
-            void executeSubmit(frame);
-            return true;
-          }
-          if (matchesShortcut(key, "n") || key.name === "escape") {
-            submitPlan = undefined;
-            return true;
-          }
-          if (key.name === "char" && key.alone && (key.text === "[" || key.text === "]")) {
-            const next = Math.max(
-              0,
-              Math.min(
-                submitPlan.files.length - 1,
-                submitReviewIndex + (key.text === "]" ? 1 : -1),
-              ),
-            );
-            submitReviewIndex = next;
-            submitDiffCursor = 0;
-            const target = submitPlan.files[next];
-            if (target) void shell.selectReviewFile(target.identity.key);
-            return true;
-          }
-          if (key.name === "enter") return true;
-          return trap(key);
-        }
-        if (editingDesc) {
-          if (key.name === "escape") {
-            editingDesc = false;
-            return true;
-          }
-          return trap(key);
-        }
-        if (mode === "submit" && outcome) {
-          const steps = submitNextSteps(outcome);
-          const bindings = options.bindings;
-          if (matchesCommand(key, "submit.sync-resolve", bindings) && steps.sync && lastPlan) {
-            void syncAndResolve(frame);
-            return true;
-          }
-          if (matchesCommand(key, "submit.preview-resolve", bindings)) {
-            openResolve(outcome.pending ?? change, frame);
-            return true;
-          }
-          if (matchesCommand(key, "submit.retry", bindings)) {
-            outcome = undefined;
-            void loadSubmit(frame);
-            return true;
-          }
-          return trap(key);
-        }
-        if (mode === "resolve") {
-          const bindings = options.bindings;
-          if (matchesCommand(key, "resolve.toggle", bindings)) {
-            const entry = resolvePlan?.entries[resolveIndex];
-            if (entry) {
-              if (resolveChosen.has(entry.file.key)) resolveChosen.delete(entry.file.key);
-              else resolveChosen.add(entry.file.key);
-            }
-            return true;
-          }
-          if (matchesCommand(key, "resolve.safe", bindings)) {
-            void runResolve(frame, "safe", false);
-            return true;
-          }
-          if (matchesCommand(key, "resolve.merge", bindings)) {
-            void runResolve(frame, "merge", false);
-            return true;
-          }
-          if (matchesCommand(key, "resolve.yours", bindings)) {
-            void runResolve(frame, "yours", false);
-            return true;
-          }
-          if (matchesCommand(key, "resolve.theirs", bindings)) {
-            void runResolve(frame, "theirs", false);
-            return true;
-          }
-          if (matchesCommand(key, "resolve.manual", bindings)) {
-            void runManualResolve(frame);
-            return true;
-          }
-          if (matchesCommand(key, "resolve.result", bindings) && lastOutcome) {
-            mode = "submit";
-            outcome = lastOutcome;
-            return true;
-          }
-          if (matchesCommand(key, "resolve.refresh", bindings)) {
-            void loadResolve(frame);
-            return true;
-          }
-          return trap(key);
-        }
-        // Submit checklist keys
-        if (key.name === "enter" && key.alone) {
-          void prepareSubmitPlan(frame);
-          return true;
-        }
-        const bindings = options.bindings;
-        if (!shelf && matchesCommand(key, "submit.toggle", bindings)) {
-          const f = files[fileIndex];
-          if (f) checked = new Set(toggleSubmitFile(files, checked, f.identity.key));
-          return true;
-        }
-        if (!shelf && matchesCommand(key, "submit.description", bindings)) {
-          editingDesc = true;
-          return true;
-        }
-        if (!shelf && matchesCommand(key, "submit.unchanged", bindings)) {
-          const next = (UNCHANGED_POLICIES.indexOf(unchanged) + 1) % UNCHANGED_POLICIES.length;
-          unchanged = UNCHANGED_POLICIES[next]!;
-          return true;
-        }
-        if (!shelf && matchesCommand(key, "submit.reopen", bindings)) {
-          reopen = !reopen;
-          return true;
-        }
-        if (matchesCommand(key, "submit.preview-resolve", bindings)) {
-          openResolve(change, frame);
           return true;
         }
         return trap(key);
-      });
-    }
+      }
+      if (confirmResolve) {
+        if (matchesShortcut(key, "y")) {
+          void runResolve(frame, confirmResolve.mode, true);
+          return true;
+        }
+        if (matchesShortcut(key, "n") || key.name === "escape") {
+          confirmResolve = undefined;
+          return true;
+        }
+        return true;
+      }
+      if (submitPlan) {
+        if (matchesShortcut(key, "y")) {
+          void executeSubmit(frame);
+          return true;
+        }
+        if (matchesShortcut(key, "n") || key.name === "escape") {
+          submitPlan = undefined;
+          return true;
+        }
+        if (key.name === "char" && key.alone && (key.text === "[" || key.text === "]")) {
+          const next = Math.max(
+            0,
+            Math.min(submitPlan.files.length - 1, submitReviewIndex + (key.text === "]" ? 1 : -1)),
+          );
+          submitReviewIndex = next;
+          submitDiffCursor = 0;
+          const target = submitPlan.files[next];
+          if (target) void shell.selectReviewFile(target.identity.key);
+          return true;
+        }
+        if (key.name === "enter") return true;
+        return trap(key);
+      }
+      if (editingDesc) {
+        if (key.name === "escape") {
+          editingDesc = false;
+          return true;
+        }
+        return trap(key);
+      }
+      if (mode === "submit" && outcome) {
+        const steps = submitNextSteps(outcome);
+        const bindings = options.bindings;
+        if (matchesCommand(key, "submit.sync-resolve", bindings) && steps.sync && lastPlan) {
+          void syncAndResolve(frame);
+          return true;
+        }
+        if (matchesCommand(key, "submit.preview-resolve", bindings)) {
+          openResolve(outcome.pending ?? change, frame);
+          return true;
+        }
+        if (matchesCommand(key, "submit.retry", bindings)) {
+          outcome = undefined;
+          void loadSubmit(frame);
+          return true;
+        }
+        return trap(key);
+      }
+      if (mode === "resolve") {
+        const bindings = options.bindings;
+        if (matchesCommand(key, "resolve.toggle", bindings)) {
+          const entry = resolvePlan?.entries[resolveIndex];
+          if (entry) {
+            if (resolveChosen.has(entry.file.key)) resolveChosen.delete(entry.file.key);
+            else resolveChosen.add(entry.file.key);
+          }
+          return true;
+        }
+        if (matchesCommand(key, "resolve.safe", bindings)) {
+          void runResolve(frame, "safe", false);
+          return true;
+        }
+        if (matchesCommand(key, "resolve.merge", bindings)) {
+          void runResolve(frame, "merge", false);
+          return true;
+        }
+        if (matchesCommand(key, "resolve.yours", bindings)) {
+          void runResolve(frame, "yours", false);
+          return true;
+        }
+        if (matchesCommand(key, "resolve.theirs", bindings)) {
+          void runResolve(frame, "theirs", false);
+          return true;
+        }
+        if (matchesCommand(key, "resolve.manual", bindings)) {
+          void runManualResolve(frame);
+          return true;
+        }
+        if (matchesCommand(key, "resolve.result", bindings) && lastOutcome) {
+          mode = "submit";
+          outcome = lastOutcome;
+          return true;
+        }
+        if (matchesCommand(key, "resolve.refresh", bindings)) {
+          void loadResolve(frame);
+          return true;
+        }
+        return trap(key);
+      }
+      // Submit checklist keys
+      if (key.name === "enter" && key.alone) {
+        void prepareSubmitPlan(frame);
+        return true;
+      }
+      const bindings = options.bindings;
+      if (!shelf && matchesCommand(key, "submit.toggle", bindings)) {
+        const f = files[fileIndex];
+        if (f) checked = new Set(toggleSubmitFile(files, checked, f.identity.key));
+        return true;
+      }
+      if (!shelf && matchesCommand(key, "submit.description", bindings)) {
+        editingDesc = true;
+        return true;
+      }
+      if (!shelf && matchesCommand(key, "submit.unchanged", bindings)) {
+        const next = (UNCHANGED_POLICIES.indexOf(unchanged) + 1) % UNCHANGED_POLICIES.length;
+        unchanged = UNCHANGED_POLICIES[next]!;
+        return true;
+      }
+      if (!shelf && matchesCommand(key, "submit.reopen", bindings)) {
+        reopen = !reopen;
+        return true;
+      }
+      if (matchesCommand(key, "submit.preview-resolve", bindings)) {
+        openResolve(change, frame);
+        return true;
+      }
+      return trap(key);
+    });
   }
 
   return { openSubmit, openResolve, close, isOpen: () => openState, draw };

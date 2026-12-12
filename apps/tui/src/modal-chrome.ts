@@ -5,6 +5,7 @@ import {
   widthOf,
   type Border,
   type Frame,
+  type Key,
   type Rect,
   type StyleInput,
   type Styles,
@@ -224,4 +225,19 @@ export function drawRightAligned(
   const x = Math.max(clip.x, rightEdge - w);
   text(frame, x, y, value, style, clip);
   return x;
+}
+
+/**
+ * Wraps the topmost layer's fallback `keys` handler (runs after the focused part
+ * inside the modal leaves a key unhandled).
+ */
+export function wrapTopLayerKeys(
+  frame: Frame,
+  handler: (key: Key, fallback: (key: Key) => boolean) => boolean,
+): void {
+  const top = frame.layers[frame.layers.length - 1];
+  if (!top) return;
+  const previous = top.keys;
+  const fallback = (key: Key): boolean => (previous ? previous(key) : false);
+  top.keys = (key: Key) => handler(key, fallback);
 }
