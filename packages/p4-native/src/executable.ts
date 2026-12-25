@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve, sep } from "node:path";
 import { isSea } from "node:sea";
 
 export const compiled = isSea();
@@ -34,15 +35,39 @@ export function hostCommand(): string[] {
   ];
 }
 
-/** `RIP4_LIBP4X_PATH`, else beside a compiled rip4, else the repository's own build. */
+/**
+ * An Electron app keeps its packages in an archive that only Electron's own file
+ * functions can read. Native code loads the copy that packagers put beside it.
+ */
+export const outsideArchive = (path: string): string =>
+  path.replace(`.asar${sep}`, `.asar.unpacked${sep}`);
+
+/** The library of the npm package for this platform, an optional dependency. */
+function packagedLibrary(name: string): string | undefined {
+  try {
+    const manifest = createRequire(import.meta.url).resolve(
+      `@rip4/libp4x-${process.platform}-${process.arch}/package.json`,
+    );
+    const path = join(dirname(manifest), name);
+    const unpacked = outsideArchive(path);
+    return existsSync(unpacked) ? unpacked : path;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `RIP4_LIBP4X_PATH`, else beside a compiled rip4, else the installed npm package,
+ * else the repository's own build.
+ */
 export function defaultLibraryPath(): string {
   if (process.env.RIP4_LIBP4X_PATH) return resolve(process.env.RIP4_LIBP4X_PATH);
   const extension =
     process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so";
-  return compiled
-    ? resolve(dirname(realpathSync.native(process.execPath)), `libp4x.${extension}`)
-    : resolve(
-        import.meta.dirname,
-        `../../../.lab/native/${process.platform}-${process.arch}/libp4x.${extension}`,
-      );
+  const name = `libp4x.${extension}`;
+  if (compiled) return resolve(dirname(realpathSync.native(process.execPath)), name);
+  return (
+    packagedLibrary(name) ??
+    resolve(import.meta.dirname, `../../../.lab/native/${process.platform}-${process.arch}/${name}`)
+  );
 }

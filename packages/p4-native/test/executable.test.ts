@@ -1,10 +1,15 @@
 // Locating the session host and libp4x when running from source.
 import { expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REPO_ROOT } from "@rip4/testkit";
-import { defaultLibraryPath, hostCommand, siblingModule } from "../src/executable.ts";
+import {
+  defaultLibraryPath,
+  hostCommand,
+  outsideArchive,
+  siblingModule,
+} from "../src/executable.ts";
 
 const source = resolve(import.meta.dirname, "../src/executable.ts");
 
@@ -64,4 +69,13 @@ test("a probe reports a library that cannot be loaded with status 3", () => {
     expect(probe.stderr).toContain(message);
     expect(probe.status).toBe(3);
   }
+});
+
+test("a library inside an Electron archive is loaded from its unpacked copy", () => {
+  const inside = join("Resources", "app.asar", "node_modules", "libp4x.so");
+  expect(outsideArchive(inside)).toBe(
+    join("Resources", "app.asar.unpacked", "node_modules", "libp4x.so"),
+  );
+  const plain = join("node_modules", "libp4x.so");
+  expect(outsideArchive(plain)).toBe(plain);
 });
