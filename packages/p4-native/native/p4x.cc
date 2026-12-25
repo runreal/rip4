@@ -233,14 +233,22 @@ class StreamingUser final : public ClientUser, public KeepAlive {
             into->Close(e);
             return;
         }
-        if (into) {
-            ::Diff diff;
-            diff.SetInput(from, to, style, e);
-            if (!e->Test()) diff.SetOutput(into->Name(), e);
-            if (!e->Test()) diff.DiffWithFlags(style);
-            diff.CloseOutput(e);
-            return;
+        if (into) return diffTo(into, from, to, style, e);
+#if defined(_WIN32)
+        // P4API ends a hunk's header as stock p4 does here only in a file that it opens itself. The
+        // temporary folder belongs to the user, and so does the file.
+        std::unique_ptr<FileSys> named(FileSys::CreateGlobalTemp(FST_BINARY));
+        diffTo(named.get(), from, to, style, e);
+        if (e->Test()) return;
+        std::vector<char> chunk(kBatch);
+        named->Open(FOM_READ, e);
+        while (!e->Test() && live()) {
+            const int size = named->Read(chunk.data(), (int)chunk.size(), e);
+            if (size <= 0) break;
+            OutputText(chunk.data(), size);
         }
+        named->Close(e);
+#else
         // Without a name, and for this user only: the diff can hold what others may not read.
         std::unique_ptr<FILE, int (*)(FILE *)> file(std::tmpfile(), std::fclose);
         if (!file) {
@@ -266,6 +274,7 @@ class StreamingUser final : public ClientUser, public KeepAlive {
             OutputText(chunk.data(), (int)size);
         }
         if (std::ferror(file.get()) != 0) e->Set(E_FAILED, "rip4: could not read the diff back");
+#endif
     }
     void ErrorPause(char *text, Error *) override { OutputError(text); }
     void Help(const char *const *lines) override {
@@ -327,6 +336,13 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     }
 
   private:
+    static void diffTo(FileSys *into, FileSys *from, FileSys *to, const DiffFlags &style, Error *e) {
+        ::Diff diff;
+        diff.SetInput(from, to, style, e);
+        if (!e->Test()) diff.SetOutput(into->Name(), e);
+        if (!e->Test()) diff.DiffWithFlags(style);
+        diff.CloseOutput(e);
+    }
     using Guard = std::lock_guard<std::recursive_mutex>;
     std::recursive_mutex lock;
     std::string out;
