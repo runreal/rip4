@@ -16,6 +16,7 @@ import {
 } from "./submission.ts";
 import type { ResolveMode } from "@rip4/p4";
 import { realpathSync, statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { ReviewMarks } from "./review-state.ts";
 import { ChangelistService, type ChangePlan, type ChangeRequest } from "./changelists.ts";
@@ -402,6 +403,8 @@ export class ShellController {
   private watchEnabled_ = false;
   private deferredWatchRefresh = false;
   private readonly watcher: WorkspaceWatcher;
+  /** Stamps of the loaded diffs' workspace files, taken when the app lost the focus. */
+  private blurStamps: Promise<ReadonlyMap<string, string>> | undefined;
   constructor(
     private readonly persistence = new UiStateStore(),
     private readonly reviewMarks = new ReviewMarks(
@@ -1706,14 +1709,56 @@ export class ShellController {
   }
 
   /**
+   * Tell the shell that the app lost or got back the user's focus. On return, the
+   * open pending review reloads the files saved in between (another window's
+   * editor, a build). Nothing is asked of the server unless a file changed, and
+   * watch mode, which sees saves as they happen, needs none of this.
+   */
+  async setFocused(focused: boolean): Promise<void> {
+    if (!focused) {
+      this.blurStamps =
+        this.snapshot.review?.source.kind === "pending" ? this.stampLoaded() : undefined;
+      return;
+    }
+    const before = this.blurStamps;
+    this.blurStamps = undefined;
+    const review = this.snapshot.review;
+    if (!before || !review) return;
+    const [old, now] = await Promise.all([before, this.stampLoaded()]);
+    if (this.snapshot.review !== review || this.snapshot.watchActive) return;
+    const changed = new Set<string>();
+    for (const [path, stamp] of now) {
+      if (old.has(path) && old.get(path) !== stamp) changed.add(path);
+    }
+    if (changed.size) await this.reloadPendingReview(changed);
+  }
+
+  /** What identifies the saved contents of each loaded diff's workspace file. */
+  private async stampLoaded(): Promise<ReadonlyMap<string, string>> {
+    const paths = new Set<string>();
+    for (const { localPath } of this.loaded.values()) if (localPath) paths.add(resolve(localPath));
+    return new Map(
+      await Promise.all(
+        [...paths].map(async (path): Promise<[string, string]> => {
+          const info = await stat(path).catch(() => undefined);
+          return [path, info ? `${info.mtimeMs}:${info.size}:${info.ino}` : "missing"];
+        }),
+      ),
+    );
+  }
+
+  /**
    * Reload the currently open pending review diff in-place after an external
    * workspace file save without disrupting the user's selected file.
    */
   async refreshPendingReview(changedPaths?: ReadonlySet<string>): Promise<void> {
+    if (this.watchEnabled_) await this.reloadPendingReview(changedPaths);
+  }
+
+  private async reloadPendingReview(changedPaths?: ReadonlySet<string>): Promise<void> {
     const source = this.source;
     const review = this.snapshot.review;
     if (
-      !this.watchEnabled_ ||
       !source ||
       source.needsSignIn?.() ||
       this.writes.active ||

@@ -492,6 +492,23 @@ test("ShellController watch mode handles mutations, sign-out/sign-in, workspace 
     await shell.selectReviewFile("//depot/src/one.ts");
     await shell.selectReviewFile("//depot/src/two.ts");
     await shell.selectReviewFile("//depot/src/one.ts");
+
+    // Without watch mode, coming back to the app reloads only the files saved meanwhile.
+    const awayA1 = loadCountA1;
+    const awayA2 = loadCountA2;
+    await shell.setFocused(true);
+    await shell.setFocused(false);
+    await shell.setFocused(true);
+    expect([loadCountA1, loadCountA2]).toEqual([awayA1, awayA2]);
+    await shell.setFocused(false);
+    await new Promise((r) => setTimeout(r, 20));
+    await writeFile(fileA1, "saved while away\n");
+    await shell.setFocused(true);
+    expect([loadCountA1, loadCountA2]).toEqual([awayA1 + 1, awayA2]);
+    expect(shell.getSnapshot().reviewDiffs["//depot/src/one.ts"]?.patch).toContain(
+      `one-load-${loadCountA1}`,
+    );
+
     shell.setWatchEnabled(true);
     expect(shell.getSnapshot().watchActive).toBe(true);
 

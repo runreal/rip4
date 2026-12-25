@@ -22,6 +22,7 @@ import {
 } from "@rip4/core";
 import {
   center,
+  createSelection,
   Dialog,
   drawBox,
   Input,
@@ -35,9 +36,9 @@ import {
 } from "tui";
 import { diffRows, printable } from "../diff-rows.ts";
 import { drawUnifiedDiffRow } from "../diff-view.ts";
-import { FastList, paintRow } from "../fast-list.ts";
+import { FastList, paintRow, rangeStep } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
-import { wrapTopLayerKeys } from "../modal-chrome.ts";
+import { enableOutsideDismiss, wrapTopLayerKeys } from "../modal-chrome.ts";
 import { detectSyntaxLang } from "../syntax.ts";
 import type { Palette } from "../theme.ts";
 
@@ -97,6 +98,17 @@ export function createSubmitPanel(
   let resolvePlan: ResolvePlan | undefined;
   let resolveChosen = new Set<string>();
   let resolveIndex = 0;
+  const resolveSelection = createSelection({
+    mode: () => "multiple",
+    values: () => (resolvePlan?.entries ?? []).map((entry) => entry.file.key),
+    selected: () => [...resolveChosen],
+    has: (value) => resolveChosen.has(value),
+    set: (next) => {
+      resolveChosen = new Set(next);
+      return true;
+    },
+    current: () => resolvePlan?.entries[resolveIndex]?.file.key ?? "",
+  });
   let confirmResolve: { mode: ResolveMode; keys: readonly string[] } | undefined;
   let manualPrompt: ManualMergePrompt | undefined;
 
@@ -152,7 +164,7 @@ export function createSubmitPanel(
     mode = "resolve";
     change = nextChange;
     resolvePlan = undefined;
-    resolveChosen.clear();
+    resolveSelection.clear(null);
     resolveIndex = 0;
     confirmResolve = undefined;
     status = "";
@@ -301,7 +313,7 @@ export function createSubmitPanel(
       const plan = await c.service.resolvePlan(c.workspace, change, req.signal);
       if (abort !== req) return;
       resolvePlan = plan;
-      resolveChosen.clear();
+      resolveSelection.clear(null);
       resolveIndex = 0;
     } catch (error) {
       if (abort === req && (error as Error)?.name !== "AbortError") {
@@ -884,6 +896,7 @@ export function createSubmitPanel(
               }
               const resolveHint = [
                 "Space toggle",
+                "Shift+↑↓ range",
                 "a safe",
                 "m merge",
                 "y yours",
@@ -1006,6 +1019,10 @@ export function createSubmitPanel(
         ),
     );
 
+    enableOutsideDismiss(frame, {
+      dismissible: !busy && !submitPlan && !confirmResolve && !manualPrompt && !editingDesc,
+      onClose: close,
+    });
     wrapTopLayerKeys(frame, (key: Key, trap) => {
       if (manualPrompt) {
         if (matchesShortcut(key, "y")) {
@@ -1095,10 +1112,16 @@ export function createSubmitPanel(
         const bindings = options.bindings;
         if (matchesCommand(key, "resolve.toggle", bindings)) {
           const entry = resolvePlan?.entries[resolveIndex];
-          if (entry) {
-            if (resolveChosen.has(entry.file.key)) resolveChosen.delete(entry.file.key);
-            else resolveChosen.add(entry.file.key);
-          }
+          if (entry) resolveSelection.toggle(entry.file.key, key);
+          return true;
+        }
+        const delta = rangeStep(key);
+        const entries = resolvePlan?.entries ?? [];
+        if (delta && entries.length > 0) {
+          const next = Math.max(0, Math.min(entries.length - 1, resolveIndex + delta));
+          // Extend before moving: without an anchor the range starts at the current row.
+          resolveSelection.extendTo(entries[next]!.file.key, key);
+          resolveIndex = next;
           return true;
         }
         if (matchesCommand(key, "resolve.safe", bindings)) {

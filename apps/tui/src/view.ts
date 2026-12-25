@@ -3806,7 +3806,7 @@ export function createProtoView(options: ProtoOptions) {
       });
     }
 
-    // Sidebar pane resize commands (tui@0.5.0 createResize + capturePointer)
+    // Sidebar pane resize commands (createResize + capturePointer)
     const curSidebar = effectiveSidebarWidth(lastBodyColumns, snapshot);
     items.push(
       {

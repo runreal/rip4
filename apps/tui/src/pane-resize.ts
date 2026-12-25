@@ -33,7 +33,7 @@ export interface SplitDividerProps extends RootProps {
 }
 
 /**
- * Interactive 1-column vertical split divider powered by `tui@0.5.0`'s `createResize`
+ * Interactive 1-column vertical split divider powered by tui's `createResize`
  * and `capturePointer`. Supports mouse dragging (with Escape to cancel and restore)
  * as well as programmatic keyboard stepping via `stepResize`.
  *

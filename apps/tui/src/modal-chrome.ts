@@ -244,7 +244,7 @@ export function wrapTopLayerKeys(
 }
 
 /**
- * Enables clicking outside the topmost floating modal to dismiss it via `tui@0.5.0`'s
+ * Enables clicking outside the topmost floating modal to dismiss it via tui's
  * `createDismiss` + `frame.layers` outside-press hook. Respects `dismissible` so
  * confirmation states and in-flight writes cannot be accidentally dismissed.
  */

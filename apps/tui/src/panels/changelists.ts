@@ -29,7 +29,7 @@ import {
   type Key,
 } from "tui";
 import { printable } from "../diff-rows.ts";
-import { FastList, paintRow } from "../fast-list.ts";
+import { FastList, paintRow, rangeStep } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
 import { enableOutsideDismiss, wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
@@ -686,12 +686,8 @@ export function createChangelistsPanel(
         void loadFiles(frame);
         return true;
       }
-      if (
-        (matchesShortcut(key, "shift+down") || matchesShortcut(key, "shift+up")) &&
-        frame.focused.startsWith("cl-files/") &&
-        files.length > 0
-      ) {
-        const delta = matchesShortcut(key, "shift+down") ? 1 : -1;
+      const delta = rangeStep(key);
+      if (delta && frame.focused.startsWith("cl-files/") && files.length > 0) {
         const next = Math.max(0, Math.min(files.length - 1, fileIndex + delta));
         const target = files[next];
         // Extend before moving: without an anchor the range starts at the current row.

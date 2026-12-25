@@ -6,6 +6,7 @@ import { UiStateStore, type ShellController, type ShellSnapshot, type Theme } fr
 import { createTestApp, type Key } from "tui";
 import { createPromptHistory } from "../src/input-history.ts";
 import { createChangelistsPanel } from "../src/panels/changelists.ts";
+import { createSubmitPanel } from "../src/panels/submit.ts";
 import { createProtoView } from "../src/view.ts";
 
 /** SGR mouse report for a 0-based terminal cell. */
@@ -194,7 +195,7 @@ function makeStubShell(options: { initialSidebarColumns?: number } = {}) {
   return { shell, committedSidebar, syncPreviewCalls };
 }
 
-describe("tui@0.5.0 feature adoption", () => {
+describe("tui 0.5 feature adoption", () => {
   test("SplitDivider resizes sidebar via pointer drag, Escape cancels drag, and Alt+Arrow/Alt+0 resize via keyboard", () => {
     const { shell, committedSidebar } = makeStubShell();
     const { view, keys } = createProtoView({ shell, onQuit: () => {} });
@@ -532,5 +533,58 @@ describe("tui@0.5.0 feature adoption", () => {
     expect(app.screen().join("\n")).toContain("Running…");
     app.click(0, 0);
     expect(panel.isOpen()).toBe(true);
+  });
+});
+
+describe("submit panel on tui 0.5", () => {
+  async function openSubmitPanel() {
+    const entries = ["a", "b", "c"].map((name) => ({
+      file: { key: `//depot/${name}.ts`, path: `//depot/${name}.ts` },
+      candidate: { fromRev: 1, endRev: 2 },
+    }));
+    const stubShell = {
+      getSnapshot: () => ({ status: "ready", client: "dev-main", workspaces: [], queue: [] }),
+      submissionContext: {
+        workspace: { client: "dev-main", Root: "/ws/dev-main" },
+        service: { resolvePlan: async () => ({ change: 42, entries }), canManualMerge: false },
+      },
+    } as unknown as ShellController;
+    const panel = createSubmitPanel(stubShell);
+    const { paletteFor } = await import("../src/theme.ts");
+    const palette = paletteFor("runreal");
+    const app = createTestApp({
+      view: (frame) => {
+        if (panel.isOpen()) panel.draw(frame, palette);
+      },
+      columns: 120,
+      rows: 28,
+      mouse: true,
+    });
+    panel.openResolve(42, app.frame);
+    await new Promise((r) => setTimeout(r, 20));
+    app.frame.redraw();
+    app.settle();
+    return { panel, app, checked: () => app.screen().filter((row) => row.includes("[x]")).length };
+  }
+
+  test("Shift+Up/Down picks a range of files to resolve", async () => {
+    const { app, checked } = await openSubmitPanel();
+    expect(app.screen().join("\n")).toContain("Pending Resolves (3)");
+    app.press("shift+down");
+    expect(checked()).toBe(2);
+    app.press("shift+down");
+    expect(checked()).toBe(3);
+    app.press("shift+up");
+    expect(checked()).toBe(2);
+    app.press("space");
+    expect(checked()).toBe(1);
+  });
+
+  test("a click outside closes it, a click inside does not", async () => {
+    const { panel, app } = await openSubmitPanel();
+    app.click(60, 14);
+    expect(panel.isOpen()).toBe(true);
+    app.click(0, 0);
+    expect(panel.isOpen()).toBe(false);
   });
 });

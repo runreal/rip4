@@ -21,7 +21,7 @@ export interface PromptHistoryOptions {
 }
 
 /**
- * Stateful shell-style Up/Down history recall backed by `tui@0.5.0`'s `createInputHistory`.
+ * Stateful shell-style Up/Down history recall backed by tui's `createInputHistory`.
  * Preserves the user's in-progress draft when walking backward and restores it on walking
  * past the newest entry.
  */

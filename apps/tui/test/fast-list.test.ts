@@ -149,3 +149,37 @@ test("wheelMovesSelection option moves selection on wheel ticks when enabled (B4
   expect(index()).toBe(3);
   expect(indexChanges).toEqual([3]);
 });
+
+test("the scrollbar drags, jumps on a track press and returns on Escape", () => {
+  const { app, index, indexChanges } = listApp(1_000, 10, { header: true });
+  const mouse = (code: number, y: number, end: "M" | "m" = "M") =>
+    app.input(`\x1b[<${code};20;${y + 1}${end}`);
+  const top = () => Number(/row (\d+)/.exec(app.screen()[1]!)![1]);
+
+  // The thumb starts on the first body row, under the header. Held, it follows the
+  // pointer to both ends, also past the list's edge.
+  mouse(0, 1);
+  expect(top()).toBe(0);
+  mouse(32, 5);
+  expect(top()).toBeGreaterThan(400);
+  expect(top()).toBeLessThan(600);
+  mouse(32, 40);
+  expect(top()).toBe(991);
+  mouse(0, 40, "m");
+  expect(top()).toBe(991);
+
+  // A press on the track jumps; Escape during the drag goes back to where it started.
+  mouse(0, 1);
+  expect(top()).toBe(0);
+  mouse(32, 5);
+  app.press("escape");
+  expect(top()).toBe(991);
+  mouse(0, 5, "m");
+
+  // Scrolling leaves the highlight alone; the next key brings it back into view.
+  expect(index()).toBe(0);
+  expect(indexChanges).toEqual([]);
+  app.press("down");
+  expect(top()).toBe(1);
+  expect(index()).toBe(1);
+});
