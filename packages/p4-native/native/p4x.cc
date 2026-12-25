@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -219,33 +220,52 @@ class StreamingUser final : public ClientUser, public KeepAlive {
         Diff(from, to, nullptr, page, flags, e);
     }
     void Diff(FileSys *from, FileSys *to, FileSys *into, int, char *flags, Error *e) override {
-        std::unique_ptr<FileSys> own;
-        if (!into) {
-            own.reset(FileSys::CreateGlobalTemp(FST_BINARY));
-            into = own.get();
+        static const char differ[] = "(... files differ ...)\n";
+        const DiffFlags style(flags ? flags : "");
+        if (!from->IsTextual() || !to->IsTextual()) {
+            if (!from->Compare(to, e) || e->Test()) return;
+            if (!into) {
+                OutputText(differ, sizeof(differ) - 1);
+                return;
+            }
+            into->Open(FOM_WRITE, e);
+            if (!e->Test()) into->Write(differ, sizeof(differ) - 1, e);
+            into->Close(e);
+            return;
         }
-        if (from->IsTextual() && to->IsTextual()) {
-            const DiffFlags style(flags ? flags : "");
+        if (into) {
             ::Diff diff;
             diff.SetInput(from, to, style, e);
             if (!e->Test()) diff.SetOutput(into->Name(), e);
             if (!e->Test()) diff.DiffWithFlags(style);
             diff.CloseOutput(e);
-        } else if (from->Compare(to, e) && !e->Test()) {
-            static const char differ[] = "(... files differ ...)\n";
-            into->Open(FOM_WRITE, e);
-            if (!e->Test()) into->Write(differ, sizeof(differ) - 1, e);
-            into->Close(e);
+            return;
         }
-        if (!own || e->Test() || !(into->Stat() & FSF_EXISTS)) return;
+        // Without a name, and for this user only: the diff can hold what others may not read.
+        std::unique_ptr<FILE, int (*)(FILE *)> file(std::tmpfile(), std::fclose);
+        if (!file) {
+            e->Set(E_FAILED, "rip4: could not create a temporary file for the diff");
+            return;
+        }
+        {
+            ::Diff diff;
+            diff.SetInput(from, to, style, e);
+            if (e->Test()) return;
+            diff.SetOutput(file.get());
+            diff.DiffWithFlags(style);
+        }
+        if (std::fflush(file.get()) != 0 || std::ferror(file.get()) != 0) {
+            e->Set(E_FAILED, "rip4: could not write the diff to a temporary file");
+            return;
+        }
+        std::rewind(file.get());
         std::vector<char> chunk(kBatch);
-        into->Open(FOM_READ, e);
-        while (!e->Test() && live()) {
-            const int size = into->Read(chunk.data(), (int)chunk.size(), e);
-            if (size <= 0) break;
-            OutputText(chunk.data(), size);
+        while (live()) {
+            const size_t size = std::fread(chunk.data(), 1, chunk.size(), file.get());
+            if (size == 0) break;
+            OutputText(chunk.data(), (int)size);
         }
-        into->Close(e);
+        if (std::ferror(file.get()) != 0) e->Set(E_FAILED, "rip4: could not read the diff back");
     }
     void ErrorPause(char *text, Error *) override { OutputError(text); }
     void Help(const char *const *lines) override {
