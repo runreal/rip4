@@ -212,7 +212,8 @@ export type SyncedFile = Infer<typeof SyncSchema>;
 
 export const PrintSchema = schema("print", {
   depotFile: str,
-  rev: int,
+  // `none` for a file that a shelf adds.
+  rev,
   change: int,
   action: str,
   type: str,

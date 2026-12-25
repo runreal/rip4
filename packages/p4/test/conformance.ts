@@ -366,6 +366,21 @@ export function transportConformance(name: string, factory: TransportFactory): v
       }
     });
 
+    test("print reads a file that a shelf adds, which has no revision yet", async () => {
+      const dev = { client: "dev-main", cwd: server.workspaceRoot("dev-main") };
+      const path = "//depot/shelved-add.txt";
+      const change = await p4.createChange("Shelved add");
+      writeFileSync(join(dev.cwd, "shelved-add.txt"), "new\n");
+      await server.p4(["add", "-c", String(change), path], dev);
+      await server.p4(["shelve", "-c", String(change)], dev);
+      const [added] = await p4.print([`${path}@=${change}`]);
+      expect(added).toMatchObject({ depotFile: path, rev: "none", change, action: "add" });
+      expect(new TextDecoder().decode(added!.content)).toBe("new\n");
+      await server.p4(["shelve", "-d", "-c", String(change)], dev);
+      await server.p4(["revert", "-w", path], dev);
+      await server.p4(["change", "-d", String(change)], dev);
+    });
+
     test("an exclusive unshelve refusal is not counted as a success", async () => {
       const dev = { client: "dev-main", cwd: server.workspaceRoot("dev-main") };
       const alice = {
