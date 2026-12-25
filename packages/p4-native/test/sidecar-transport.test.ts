@@ -1,17 +1,27 @@
-// The in-process FFI transport is exercised through the session host: the
-// bun test runner itself holds descriptors above FD_SETSIZE, where P4API's
-// select() fails ("select: socket: Invalid argument"). That failure is the
-// reason the host process exists.
+// The FFI transport is exercised through the session host: a test runner can hold
+// descriptors above FD_SETSIZE, where P4API's select() fails ("select: socket:
+// Invalid argument"). That failure is the reason the host process exists.
 import { expect, test } from "vite-plus/test";
 import { transportConformance } from "@rip4/p4/conformance";
-import { HOST_SPAWN } from "../src/sidecar-transport.ts";
+import { HOST_SPAWN, hostEnvironment } from "../src/sidecar-transport.ts";
 import { openTestHost } from "./fixture-host.ts";
 
-transportConformance("P4API session host (node:ffi in a child process)", (_server, settings) =>
+transportConformance("P4API session host (ffi-rs in a child process)", (_server, settings) =>
   openTestHost(settings),
 );
 
 // Windows-only effect (no console window per host), not observable on POSIX.
 test("the session host is spawned hidden on Windows", () => {
   expect(HOST_SPAWN.windowsHide).toBe(true);
+});
+
+test("a cleaned host environment still names the library and Electron's Node mode", () => {
+  const env = { HOME: "/home/x" };
+  expect(hostEnvironment(env, undefined, false)).toEqual(env);
+  expect(hostEnvironment(env, "/app/libp4x.so", false)).toEqual({
+    ...env,
+    RIP4_LIBP4X_PATH: "/app/libp4x.so",
+  });
+  expect(hostEnvironment(env, undefined, true)).toEqual({ ...env, ELECTRON_RUN_AS_NODE: "1" });
+  expect(hostEnvironment(undefined, undefined, false)).toEqual(process.env);
 });

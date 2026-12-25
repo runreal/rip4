@@ -2,10 +2,12 @@
  * rip4 native shim: a small C ABI over the public Perforce P4API (C++).
  *
  * P4API is consumed through C++ subclassing (ClientUser), which no FFI can call
- * directly. This shim exposes a connection handle and one blocking p4x_run
- * per command, which streams encoded output records through a caller-supplied
- * callback (with a cancellation flag and a prompt callback for input), so the
- * same C ABI serves node:ffi, N-API and other FFI callers.
+ * directly. This shim exposes a connection handle and two ways to run a command
+ * on it, with the same encoded output records:
+ *   - p4x_run blocks and streams through caller-supplied callbacks;
+ *   - p4x_exec_* runs the command on a thread of the shim and is polled, so an
+ *     FFI without callbacks or raw pointers (ffi-rs) can use it.
+ * p4x_connect_* is the polled form of p4x_connect in the same way.
  *
  * Written against the public P4API headers only. No vendor implementation or
  * sample source is copied here.
@@ -20,7 +22,7 @@
 extern "C" {
 #endif
 
-#define P4X_ABI_VERSION 6
+#define P4X_ABI_VERSION 7
 #if defined(_WIN32)
 #define P4X_API __declspec(dllexport)
 #else
@@ -105,6 +107,76 @@ enum {
 P4X_API int p4x_run(p4x_conn *conn, const char *command, const char *args, size_t args_len,
                     const char *input, size_t input_len, const volatile int32_t *cancel,
                     p4x_output output, p4x_prompt prompt, int progress);
+
+/*
+ * Polled API. No callback and no pointer into caller memory outlives the call it
+ * was passed to: every buffer is copied or filled before the function returns.
+ *
+ * A p4x_connecting or p4x_exec handle, and its connection, has one owner thread
+ * at a time. Every function here accepts a NULL handle and does nothing (start
+ * returns NULL, poll returns the _INVALID code). ffi-rs caches each symbol on
+ * its first call without a lock, so its caller uses that to resolve them all on
+ * one thread first.
+ */
+typedef struct p4x_connecting p4x_connecting;
+typedef struct p4x_exec p4x_exec;
+
+/* Starts connecting on a thread of the shim. Settings as for p4x_connect; they
+ * must not be empty. Returns NULL if they are, or if no thread could start. */
+P4X_API p4x_connecting *p4x_connect_start(const char *settings, size_t settings_len);
+
+/* p4x_connect_poll return codes. */
+enum { P4X_CONNECT_INVALID = -1, P4X_CONNECT_PENDING = 0, P4X_CONNECT_READY = 1 };
+
+/* Waits up to timeout_ms for the connect to end, in success or failure. */
+P4X_API int p4x_connect_poll(p4x_connecting *connecting, uint32_t timeout_ms);
+
+/* Asks the connect to stop. Poll still reports READY only once it has: P4API
+ * does not poll for cancellation during the TCP connect itself. */
+P4X_API void p4x_connect_cancel(p4x_connecting *connecting);
+
+/* Frees the handle, first waiting for a connect that is still pending. Returns
+ * the connection, or NULL with a NUL-terminated message in err. */
+P4X_API p4x_conn *p4x_connect_finish(p4x_connecting *connecting, char *err, size_t err_len);
+
+/* Starts a command on a thread of the shim. Arguments as for p4x_run. Returns
+ * NULL if no thread could start or the connection still has an unfinished exec.
+ * Until p4x_exec_finish, the connection must not be used for anything else. */
+P4X_API p4x_exec *p4x_exec_start(p4x_conn *conn, const char *command, const char *args, size_t args_len,
+                                 const char *input, size_t input_len, int progress);
+
+/* p4x_exec_poll return codes. */
+enum {
+    P4X_EVENT_INVALID = -1,
+    P4X_EVENT_NONE = 0,   /* nothing within timeout_ms */
+    P4X_EVENT_OUTPUT = 1, /* bytes: one result buffer, laid out as above */
+    P4X_EVENT_PROMPT = 2, /* bytes: a P4X_PROMPT_TEXT prompt; detail: no_echo */
+    P4X_EVENT_MERGE = 3,  /* bytes: a P4X_PROMPT_MERGE prompt */
+    P4X_EVENT_DONE = 4,   /* no more events; detail: the P4X_RUN_* code */
+    P4X_EVENT_BUFFER_TOO_SMALL = 5, /* the event is kept; poll again with `length` bytes */
+};
+
+/* Size of the `meta` block: u32 length, u32 detail (little-endian). */
+#define P4X_EVENT_META 8
+
+/* Waits up to timeout_ms for the next event and copies its bytes to `buffer`.
+ * At most two events are queued; the command waits while they are not taken,
+ * which is the backpressure on the server. After PROMPT or MERGE the command
+ * waits for p4x_exec_answer or p4x_exec_cancel. */
+P4X_API int p4x_exec_poll(p4x_exec *exec, uint32_t timeout_ms, uint8_t *buffer, size_t capacity,
+                          uint8_t *meta);
+
+/* Answers the outstanding prompt; a negative length refuses it. The shim wipes
+ * its copy of the answer; the caller wipes its own. Returns 0, or -1 if no prompt
+ * is waiting or the answer is too long (4095 bytes; 15 for a merge). */
+P4X_API int p4x_exec_answer(p4x_exec *exec, const uint8_t *answer, int32_t length);
+
+/* Asks the command to stop and drops the events not yet taken. */
+P4X_API void p4x_exec_cancel(p4x_exec *exec);
+
+/* Frees the handle and returns the P4X_RUN_* code (P4X_EVENT_INVALID for NULL).
+ * A command that is still running is cancelled and waited for. */
+P4X_API int p4x_exec_finish(p4x_exec *exec);
 
 /* Closes the connection. Returns 0 on a clean close. */
 P4X_API int p4x_disconnect(p4x_conn *conn);

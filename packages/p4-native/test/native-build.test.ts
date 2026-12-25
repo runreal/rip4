@@ -4,7 +4,7 @@
 import { describe, expect, test } from "vite-plus/test";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { MACOS_DEPLOYMENT_TARGETS, OPENSSL_UNUSED_DIR } from "@rip4/testkit";
+import { MACOS_DEPLOYMENT_TARGETS, OPENSSL_UNUSED_DIR, windowsGenerator } from "@rip4/testkit";
 import { defaultLibraryPath } from "../src/executable.ts";
 
 const library = defaultLibraryPath();
@@ -16,6 +16,19 @@ function tool(bin: string, args: string[]): string {
   expect(result.status).toBe(0);
   return result.stdout;
 }
+
+test("the Windows generator follows the active or installed Visual Studio", () => {
+  const known = "* Visual Studio 18 2026 = ...\n* Visual Studio 17 2022 = ...";
+  const [vs2022, vs2026] = ["Visual Studio 17 2022", "Visual Studio 18 2026"];
+  expect(windowsGenerator({ installed: "18.1.2", known })).toBe(vs2026);
+  expect(windowsGenerator({ installed: "17.14.1", known })).toBe(vs2022);
+  // The developer prompt decides over a newer installation.
+  expect(windowsGenerator({ active: "17.0", installed: "18.1.2", known })).toBe(vs2022);
+  // A CMake older than 4.2 does not know Visual Studio 2026.
+  expect(windowsGenerator({ installed: "18.1.2", known: vs2022 })).toBe(vs2022);
+  expect(windowsGenerator({ known })).toBe(vs2022);
+  expect(windowsGenerator({ override: "Ninja", installed: "18.1.2", known })).toBe("Ninja");
+});
 
 describe("built libp4x", () => {
   test.runIf(process.platform === "darwin")("targets the vendor's oldest macOS", () => {

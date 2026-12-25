@@ -26,10 +26,10 @@ function hosts(run: WebRun) {
   assert.equal(status, 0);
   return stdout.split("\n").flatMap((line) => {
     const row = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
-    // From source: `<bun> …/packages/p4-native/src/host-main.ts`; compiled: `<rip4> host`.
+    // From source: `<bun> …/packages/p4-native/{src/host-main.ts,dist/host-main.js}`; compiled: `<rip4> host`.
     return row &&
       Number(row[2]) === run.child.pid &&
-      /(?:[/\\]p4-native[/\\]src[/\\]host-main\.ts| host)$/.test(row[3] ?? "")
+      /(?:[/\\]p4-native[/\\](?:src|dist)[/\\]host-main\.[tj]s| host)$/.test(row[3] ?? "")
       ? [Number(row[1])]
       : [];
   });

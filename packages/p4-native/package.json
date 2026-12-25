@@ -6,11 +6,20 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./host": "./src/host-main.ts"
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./host": {
+      "source": "./src/host-main.ts",
+      "types": "./dist/host-main.d.ts",
+      "default": "./dist/host-main.js"
+    }
   },
   "dependencies": {
-    "@rip4/p4": "workspace:*"
+    "@rip4/p4": "workspace:*",
+    "ffi-rs": "1.3.2"
   },
   "devDependencies": {
     "@rip4/testkit": "workspace:*"

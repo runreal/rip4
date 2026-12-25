@@ -2,7 +2,8 @@
 import { getAsset } from "node:sea";
 import { Worker } from "node:worker_threads";
 import type { Lane, MergeFiles, TaggedRecord } from "@rip4/p4";
-import { compiled } from "./executable.ts";
+import { compiled, siblingModule } from "./executable.ts";
+import { preloadLibrary } from "./ffi-transport.ts";
 import {
   ANSWER_BYTES,
   Slot,
@@ -72,6 +73,7 @@ const owners = new Map<string, Owner>();
 const retired = new Set<Worker>();
 const requests = new Map<number, Active>();
 let closed = false;
+let preloaded = false;
 function send(kind: Kind, id: number, body?: Uint8Array): void {
   if (closed) return;
   if (!body || body.length < 4096) {
@@ -87,8 +89,22 @@ function send(kind: Kind, id: number, body?: Uint8Array): void {
   process.stdout.write(body);
   process.stdout.uncork();
 }
-function stop(): never {
+/** How long `stop` waits for commands to end; the client kills the host after 1 s. */
+const STOP_GRACE_MS = 500;
+/**
+ * Ends the host. P4API runs on threads of libp4x, which a terminated worker
+ * leaves running, and process exit destroys P4API's globals under them. So cancel
+ * the running commands and give them a moment to end first.
+ */
+async function stop(): Promise<never> {
   closed = true;
+  const deadline = Date.now() + STOP_GRACE_MS;
+  for (const owner of owners.values()) {
+    owner.queue.length = 0;
+    if (owner.active) cancelActive(owner);
+  }
+  while ([...owners.values()].some((owner) => owner.active) && Date.now() < deadline)
+    await new Promise((done) => setTimeout(done, 5));
   for (const worker of [...[...owners.values()].map((owner) => owner.worker), ...retired])
     worker.terminate();
   process.exit(0);
@@ -100,9 +116,15 @@ function fatal(error: unknown): never {
   process.exit(2);
 }
 process.stdout.on("error", (error: NodeJS.ErrnoException) => {
-  if (error.code === "EPIPE") stop();
-  fatal(error);
+  if (error.code === "EPIPE") void stop();
+  else fatal(error);
 });
+/** Asks the owner's running command to stop, waking its worker if it waits. */
+function cancelActive({ word }: Owner): void {
+  Atomics.store(word, Slot.Cancel, 1);
+  Atomics.notify(word, Slot.Credit);
+  Atomics.notify(word, Slot.Answer);
+}
 function next(owner: Owner): void {
   owner.active = owner.queue.shift();
   if (!owner.active) return;
@@ -152,6 +174,11 @@ function connection(key: string, settings: HostSettings): Owner {
     idle[1].worker.postMessage({ shutdown: true });
     owners.delete(idle[0]);
   }
+  // Before the first worker, while no other thread uses ffi-rs. A failure is
+  // reported to the request, and the next one tries again.
+  if (!preloaded) preloadLibrary();
+  preloaded = true;
+  const workerData = { preloaded };
   const control = new SharedArrayBuffer(12 + ANSWER_BYTES);
   const created: Owner = {
     key,
@@ -161,8 +188,8 @@ function connection(key: string, settings: HostSettings): Owner {
     word: new Int32Array(control, 0, 3),
     answer: new Uint8Array(control, 12),
     worker: compiled
-      ? new Worker(getAsset("session-worker.js", "utf8"), { eval: true })
-      : new Worker(new URL("./session-worker.ts", import.meta.url)),
+      ? new Worker(getAsset("session-worker.js", "utf8"), { eval: true, workerData })
+      : new Worker(new URL(siblingModule("./session-worker"), import.meta.url), { workerData }),
     active: undefined,
     queue: [],
   };
@@ -335,9 +362,7 @@ try {
           owner.queue.splice(queued, 1);
           finish(active, Kind.Done);
         } else if (owner.active === active && !active.escalation) {
-          Atomics.store(word, Slot.Cancel, 1);
-          Atomics.notify(word, Slot.Credit);
-          Atomics.notify(word, Slot.Answer);
+          cancelActive(owner);
           active.escalation = setTimeout(() => retire(owner, active), CANCEL_GRACE_MS);
         }
       } else {
@@ -352,7 +377,7 @@ try {
     }
   }
   reader.finish();
-  stop();
+  await stop();
 } catch (error) {
   fatal(error);
 }

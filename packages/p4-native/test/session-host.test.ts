@@ -1,12 +1,13 @@
 import { setTimeout as delay } from "node:timers/promises";
 // Session host behaviour against the real p4d: lanes, time-based flushing,
 // cancellation that the native call cannot see, and the record size bound.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, connect, type Server, type Socket } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { collect, laneFor, P4, P4CommandError, authIssue, type ConnectionSettings } from "@rip4/p4";
 import { LAB_PASSWORD, LabServer, seed } from "@rip4/testkit";
+import { defaultLibraryPath } from "../src/executable.ts";
 import { openTestHost } from "./fixture-host.ts";
 
 let server: LabServer;
@@ -442,5 +443,65 @@ test("browser SSO (HandleUrl) stops p4 login immediately with an SSO error inste
     }
   } finally {
     await ssoServer.stop();
+  }
+}, 30000);
+
+test("libraryPath selects the library, with the host's environment cleaned", async () => {
+  const missing = join(server.base, "no-such-libp4x");
+  const wrong = openTestHost({ ...settings, libraryPath: missing });
+  try {
+    await expect(collect(wrong.run("info", []))).rejects.toThrow(missing);
+  } finally {
+    await wrong.close();
+  }
+  const copy = join(server.base, `copied ${basename(defaultLibraryPath())}`);
+  copyFileSync(defaultLibraryPath(), copy);
+  const transport = openTestHost({ ...settings, libraryPath: copy });
+  try {
+    expect((await new P4(transport).info()).userName).toBe("dev");
+  } finally {
+    await transport.close();
+  }
+});
+
+test("records larger than the poll buffer arrive whole, between small ones", async () => {
+  const path = "//depot/src/app.ts";
+  // Around the 256 KiB poll buffer, and well over it.
+  for (const size of [256 * 1024 - 1, 256 * 1024, 5 * 1024 * 1024]) {
+    const value = Buffer.alloc(size, "0123456789abcdef");
+    await server.p4(["attribute", "-f", "-i", "-n", "large", path], {
+      client: "dev-main",
+      cwd: settings.cwd!,
+      stdin: value,
+    });
+    const transport = openTestHost(settings);
+    try {
+      const { records } = await new P4(transport).run("fstat", [
+        "-Oa",
+        path,
+        "//depot/src/util.ts",
+      ]);
+      expect(records.map((record) => record.depotFile)).toEqual([path, "//depot/src/util.ts"]);
+      expect(records[0]!["attr-large"] === value.toString()).toBe(true);
+    } finally {
+      await transport.close();
+    }
+  }
+  await server.p4(["attribute", "-f", "-n", "large", path], { client: "dev-main" });
+}, 30000);
+
+test("connections that all start at once share one loaded library", async () => {
+  // ffi-rs keeps its libraries and symbols in unlocked process-wide tables; the
+  // host fills them before its first worker. Every worker here makes its first call
+  // at about the same time.
+  for (let round = 0; round < 3; round++) {
+    const transport = openTestHost(settings);
+    try {
+      const users = Array.from({ length: 16 }, (_, index) => `burst${index}`);
+      const infos = await Promise.all(users.map((user) => new P4(transport.with({ user })).info()));
+      expect(infos.map((info) => info.userName)).toEqual(users);
+    } finally {
+      await transport.close();
+    }
   }
 }, 30000);

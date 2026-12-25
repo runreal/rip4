@@ -11,6 +11,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { PROG_VERSION } from "../../packages/p4/src/transport.ts";
 import { defaultLibraryPath } from "../../packages/p4-native/src/executable.ts";
@@ -40,6 +41,14 @@ function run(executable: string, args: string[], cwd = REPO_ROOT) {
   if (result.error) throw result.error;
   if (result.status !== 0)
     throw new Error(`${executable} ${args.join(" ")} failed (${result.signal ?? result.status})`);
+}
+
+/** The ffi-rs addon for this target: the native file of its platform package. */
+function ffiAddon(): string {
+  const abi = { linux: "-gnu", win32: "-msvc" }[process.platform as string] ?? "";
+  const native = createRequire(join(REPO_ROOT, "packages/p4-native/package.json"));
+  const ffi = createRequire(native.resolve("ffi-rs"));
+  return ffi.resolve(`@yuuang/ffi-rs-${saneTarget}${abi}`);
 }
 
 const pin = await locateToolchain({ verify: true });
@@ -75,6 +84,8 @@ try {
   await copyFile(library, stagedLibrary);
   if (process.platform === "linux") run("strip", ["--strip-debug", stagedLibrary]);
 
+  await copyFile(ffiAddon(), join(stage, "ffi-rs.node"));
+
   // Audit the copy of libp4x that ships: every component found in it needs its notice.
   const shim = libraryNotices(
     await readFile(stagedLibrary),
@@ -100,7 +111,13 @@ try {
 
   await copyFile(join(REPO_ROOT, "LICENSE"), join(stage, "LICENSE"));
 
-  const files = [binary, basename(library), "LICENSE", "THIRD_PARTY_NOTICES.md"].sort();
+  const files = [
+    binary,
+    basename(library),
+    "ffi-rs.node",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+  ].sort();
   const manifest = {
     schema: 1,
     version: PROG_VERSION,
