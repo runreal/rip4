@@ -640,6 +640,13 @@ export function transportConformance(name: string, factory: TransportFactory): v
       expect(Buffer.from(pair.left!.content).toString()).toBe(await stock(`${app}#1`));
       expect(Buffer.from(pair.right!.content).toString()).toBe(await stock(`${app}#2`));
       expect(Object.keys(await printPair(p4, "//depot/none/a", app))).toEqual(["right"]);
+      const change = await p4.createChange("shelved delete", { excludeJobs: true });
+      await p4.run("delete", ["-c", String(change), app]);
+      await p4.run("shelve", ["-c", String(change)]);
+      expect(Object.keys(await printPair(p4, app, `${app}@=${change}`))).toEqual(["left"]);
+      await p4.run("shelve", ["-d", "-c", String(change)]);
+      await p4.run("revert", ["-c", String(change), app]);
+      await p4.run("change", ["-d", String(change)]);
       await expect(printPair(p4, "//depot/src/...", app)).rejects.toThrow("Name one file");
     });
 
@@ -652,6 +659,11 @@ export function transportConformance(name: string, factory: TransportFactory): v
       expect(await property(p4, "P4.Swarm.URL")).toBe("https://swarm.example/");
       for (const sequence of ["1", "2"])
         await server.p4(["property", "-d", "-n", "P4.Swarm.URL", "-s", sequence]);
+      // A value for one user carries who it is for.
+      const own = ["-n", "P4.Swarm.URL", "-s", "3", "-u", "dev"];
+      await server.p4(["property", "-a", "-v", "https://dev.example/", ...own]);
+      expect(await property(p4, "P4.Swarm.URL")).toBe("https://dev.example/");
+      await server.p4(["property", "-d", ...own]);
     });
 
     test("ignores reports the paths P4IGNORE excludes", async () => {

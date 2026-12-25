@@ -17,6 +17,8 @@ test("the session host is spawned hidden on Windows", () => {
 
 test("a cleaned host environment still names the library and Electron's Node mode", () => {
   const env = { HOME: "/home/x" };
+  const ambient = process.env.RIP4_LIBP4X_PATH;
+  delete process.env.RIP4_LIBP4X_PATH;
   expect(hostEnvironment(env, undefined, false)).toEqual(env);
   expect(hostEnvironment(env, "/app/libp4x.so", false)).toEqual({
     ...env,
@@ -24,4 +26,13 @@ test("a cleaned host environment still names the library and Electron's Node mod
   });
   expect(hostEnvironment(env, undefined, true)).toEqual({ ...env, ELECTRON_RUN_AS_NODE: "1" });
   expect(hostEnvironment(undefined, undefined, false)).toEqual(process.env);
+  try {
+    process.env.RIP4_LIBP4X_PATH = "/ambient.so";
+    const named = { ...env, RIP4_LIBP4X_PATH: "/named.so" };
+    expect(hostEnvironment(named, undefined, false)).toEqual(named);
+    expect(hostEnvironment(env, undefined, false).RIP4_LIBP4X_PATH).toBe("/ambient.so");
+  } finally {
+    if (ambient === undefined) delete process.env.RIP4_LIBP4X_PATH;
+    else process.env.RIP4_LIBP4X_PATH = ambient;
+  }
 });

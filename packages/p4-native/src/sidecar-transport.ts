@@ -36,12 +36,14 @@ export interface SidecarOptions extends ConnectionSettings {
  */
 export function hostEnvironment(
   env: ConnectionSettings["env"],
-  libraryPath: string | undefined = process.env.RIP4_LIBP4X_PATH,
+  libraryPath?: string,
   electron = process.versions.electron !== undefined,
 ): NodeJS.ProcessEnv {
+  // What the caller names wins over what this process happens to run with.
+  const library = libraryPath ?? env?.RIP4_LIBP4X_PATH ?? process.env.RIP4_LIBP4X_PATH;
   return {
     ...(env ?? process.env),
-    ...(libraryPath ? { RIP4_LIBP4X_PATH: libraryPath } : {}),
+    ...(library ? { RIP4_LIBP4X_PATH: library } : {}),
     // Without it an Electron executable starts the application, not Node.js.
     ...(electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
   };

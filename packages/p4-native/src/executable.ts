@@ -6,6 +6,9 @@ import { isSea } from "node:sea";
 
 export const compiled = isSea();
 
+/** Next to `src/` and `dist/` in the repository only. */
+const REPOSITORY_MARK = resolve(import.meta.dirname, "../native/p4x.h");
+
 let resolvedNode: string | undefined;
 
 function nodeExecutable(): string {
@@ -25,22 +28,27 @@ function nodeExecutable(): string {
 export const siblingModule = (name: string, from: string = import.meta.url): string =>
   `${name}${from.endsWith(".ts") ? ".ts" : ".js"}`;
 
+/**
+ * An Electron app keeps its packages in an archive that only Electron's own file
+ * functions can read. Native code and new processes use the copy that packagers
+ * put beside it.
+ */
+export const outsideArchive = (path: string): string =>
+  path.replace(`.asar${sep}`, `.asar.unpacked${sep}`);
+function unpacked(path: string): string {
+  const copy = outsideArchive(path);
+  return copy !== path && existsSync(copy) ? copy : path;
+}
+
 /** `RIP4_NODE` replaces the running executable, except in a compiled rip4. */
 export function hostCommand(): string[] {
   if (compiled) return [process.execPath, "host"];
   return [
     nodeExecutable(),
     "--disable-warning=ExperimentalWarning",
-    resolve(import.meta.dirname, siblingModule("host-main")),
+    unpacked(resolve(import.meta.dirname, siblingModule("host-main"))),
   ];
 }
-
-/**
- * An Electron app keeps its packages in an archive that only Electron's own file
- * functions can read. Native code loads the copy that packagers put beside it.
- */
-export const outsideArchive = (path: string): string =>
-  path.replace(`.asar${sep}`, `.asar.unpacked${sep}`);
 
 /** The library of the npm package for this platform, an optional dependency. */
 function packagedLibrary(name: string): string | undefined {
@@ -48,9 +56,7 @@ function packagedLibrary(name: string): string | undefined {
     const manifest = createRequire(import.meta.url).resolve(
       `@rip4/libp4x-${process.platform}-${process.arch}/package.json`,
     );
-    const path = join(dirname(manifest), name);
-    const unpacked = outsideArchive(path);
-    return existsSync(unpacked) ? unpacked : path;
+    return unpacked(join(dirname(manifest), name));
   } catch {
     return undefined;
   }
@@ -58,7 +64,7 @@ function packagedLibrary(name: string): string | undefined {
 
 /**
  * `RIP4_LIBP4X_PATH`, else beside a compiled rip4, else the installed npm package,
- * else the repository's own build.
+ * else the repository's own build when running from source.
  */
 export function defaultLibraryPath(): string {
   if (process.env.RIP4_LIBP4X_PATH) return resolve(process.env.RIP4_LIBP4X_PATH);
@@ -66,8 +72,13 @@ export function defaultLibraryPath(): string {
     process.platform === "darwin" ? "dylib" : process.platform === "win32" ? "dll" : "so";
   const name = `libp4x.${extension}`;
   if (compiled) return resolve(dirname(realpathSync.native(process.execPath)), name);
-  return (
-    packagedLibrary(name) ??
-    resolve(import.meta.dirname, `../../../.lab/native/${process.platform}-${process.arch}/${name}`)
-  );
+  const packaged = packagedLibrary(name);
+  if (packaged !== undefined) return packaged;
+  const target = `${process.platform}-${process.arch}`;
+  // A published package has nothing of its own outside its folder.
+  if (!import.meta.url.endsWith(".ts") && !existsSync(REPOSITORY_MARK))
+    throw new Error(
+      `The package @rip4/libp4x-${target} is not installed; add it or set RIP4_LIBP4X_PATH`,
+    );
+  return resolve(import.meta.dirname, `../../../.lab/native/${target}/${name}`);
 }

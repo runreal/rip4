@@ -64,8 +64,8 @@ jobs:
           archive=$(find .lab/packages -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) -print -quit)
           test -n "$archive"
           vp run package:smoke "$archive"
-      - name: Pack the npm packages and use them from a clean install
-        run: vp run package:npm
+      - name: Pack the npm packages
+        run: vpx scripts/release/npm.ts --pack
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rip4-${{ matrix.target }}
@@ -83,6 +83,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: .lab/npm/*.tgz
+      # Last, since it installs packages from the registry: nothing uploaded comes after it.
+      - name: Use the npm packages from a clean install
+        run: vpx scripts/release/npm.ts --check
 
   draft:
     if: github.ref_type == 'tag'
