@@ -1,6 +1,6 @@
 ## ffi-rs native addon
 
-`ffi-rs.node` is the prebuilt addon of ffi-rs 1.3.2 (MIT, see its own section),
+`ffi-rs.node` is the prebuilt addon of ffi-rs 1.3.7 (MIT, see its own section),
 https://github.com/zhangyuang/node-ffi-rs. It statically links libffi, whose
 licence follows, and the Rust crates napi, dlopen, libffi, libffi-sys, libc,
 indexmap, widestring and strum, each available under the MIT licence.

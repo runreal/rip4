@@ -41,6 +41,7 @@
     "format:check": "vp fmt --check",
     "bench:streaming": "vpx packages/p4-native/bench/streaming.ts",
     "package:local": "vpx scripts/release/package.ts",
+    "package:npm": "vpx scripts/release/npm.ts",
     "package:smoke": "vpx --disable-warning=ExperimentalWarning scripts/release/smoke.ts",
     "web:build": "vp run build && vp -C apps/web build",
     "web:start": "vp -C apps/web run start",
