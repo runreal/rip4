@@ -35,9 +35,14 @@ jobs:
       - name: Transport latency
         shell: bash
         run: vp run bench:transport | tee rip4-transport.md
-      - name: TUI extreme scale (20k CLs, 2k files, 50k syntax-highlighted diff)
+      # The only CI step that holds the tests to their speed limits (timeBudget in packages/testkit).
+      - name: Speed limits (TUI extreme scale, wide lines, semantic diff)
         shell: bash
-        run: vp test run apps/tui/test/extreme-scale.test.ts | tee rip4-tui-scale.txt
+        env:
+          RIP4_PERF: "1"
+        run: |
+          vp test run apps/tui/test/extreme-scale.test.ts apps/tui/test/diff-view.test.ts \
+            packages/review/test/semantic.test.ts | tee rip4-tui-scale.txt
       - name: 100k streaming bounds
         if: inputs.extended
         shell: bash

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
+import { timeBudget } from "@rip4/testkit";
 import { analyzeSemanticDiff, extractSymbolName } from "../src/index.ts";
 
 describe("analyzeSemanticDiff — D1: true identifier renames vs logic edits", () => {
@@ -255,8 +256,8 @@ describe("analyzeSemanticDiff — D3: sub-quadratic performance below size cap",
     expect(res.parsed.lines.length).toBe(6000);
     expect(res.summary.deleted).toBe(1000);
     expect(res.summary.added).toBe(1000);
-    // Previously took ~2,100 ms; should now finish well under 250 ms.
-    expect(elapsedMs).toBeLessThan(250);
+    // Previously took ~2,100 ms; should now finish well under 250 ms, and under 500 ms on CI.
+    expect(elapsedMs).toBeLessThan(timeBudget(250, 2));
   });
 
   test("handles 1,000 exact moved blocks below size cap quickly", () => {
@@ -287,7 +288,7 @@ describe("analyzeSemanticDiff — D3: sub-quadratic performance below size cap",
 
     expect(res.supported).toBe(true);
     expect(res.summary.moved).toBe(1000);
-    expect(elapsedMs).toBeLessThan(250);
+    expect(elapsedMs).toBeLessThan(timeBudget(250, 2));
   });
 });
 
