@@ -56,9 +56,10 @@ case "$target" in
   darwin-*) shim=libp4x.dylib ;;
   *) shim=libp4x.so ;;
 esac
-tar -xf "$bundle" -C "$scratch" "$name/rip4" "$name/$shim" "$name/LICENSE" "$name/THIRD_PARTY_NOTICES.md" "$name/manifest.json"
+tar -xf "$bundle" -C "$scratch" "$name/rip4" "$name/$shim" "$name/ffi-rs.node" "$name/LICENSE" "$name/THIRD_PARTY_NOTICES.md" "$name/manifest.json"
 [ -f "$scratch/$name/rip4" ] && [ ! -L "$scratch/$name/rip4" ]
 [ -f "$scratch/$name/$shim" ] && [ ! -L "$scratch/$name/$shim" ]
+[ -f "$scratch/$name/ffi-rs.node" ] && [ ! -L "$scratch/$name/ffi-rs.node" ]
 chmod 755 "$scratch/$name/rip4"
 "$scratch/$name/rip4" host --probe >/dev/null
 if [ -e "$bin/rip4" ] || [ -L "$bin/rip4" ]; then

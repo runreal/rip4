@@ -26,6 +26,25 @@ import {
 
 export interface SidecarOptions extends ConnectionSettings {
   hostCommand?: string[];
+  /** The libp4x to load, for example from an application's own resources folder. */
+  libraryPath?: string;
+}
+
+/**
+ * The host's environment: `env` (the process environment when absent) plus what
+ * the host needs to start, which a cleaned `env` does not carry.
+ */
+export function hostEnvironment(
+  env: ConnectionSettings["env"],
+  libraryPath: string | undefined = process.env.RIP4_LIBP4X_PATH,
+  electron = process.versions.electron !== undefined,
+): NodeJS.ProcessEnv {
+  return {
+    ...(env ?? process.env),
+    ...(libraryPath ? { RIP4_LIBP4X_PATH: libraryPath } : {}),
+    // Without it an Electron executable starts the application, not Node.js.
+    ...(electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+  };
 }
 /**
  * The host answers a cancel within its own grace period (it retires a worker
@@ -67,11 +86,7 @@ class Host {
   private handshaken = false;
   private readonly onFailure: (error: Error) => void;
 
-  constructor(
-    command: string[],
-    env: ConnectionSettings["env"],
-    onFailure: (error: Error) => void,
-  ) {
+  constructor(command: string[], env: NodeJS.ProcessEnv, onFailure: (error: Error) => void) {
     this.onFailure = onFailure;
     this.ready = new Promise((ok, fail) => {
       this.accept = ok;
@@ -205,6 +220,7 @@ interface Shared {
   failures?: Set<(error: Error) => void>;
   closed: boolean;
   env?: ConnectionSettings["env"];
+  libraryPath?: string | undefined;
 }
 export class SidecarTransport implements Transport {
   readonly kind = "p4api-sidecar";
@@ -219,9 +235,13 @@ export class SidecarTransport implements Transport {
   }
 
   static open(options: SidecarOptions = {}): SidecarTransport {
-    const { hostCommand, ...settings } = options;
+    const { hostCommand, libraryPath, ...settings } = options;
     const command = hostCommand ?? defaultHostCommand();
-    return new SidecarTransport(settings, { command, closed: false, env: settings.env }, true);
+    return new SidecarTransport(
+      settings,
+      { command, closed: false, env: settings.env, libraryPath },
+      true,
+    );
   }
 
   get hostPid(): number | undefined {
@@ -272,11 +292,15 @@ export class SidecarTransport implements Transport {
     const host =
       current && !current.failure
         ? current
-        : (this.shared.host = new Host(this.shared.command, this.shared.env, (error) => {
-            if (!this.shared.closed) {
-              for (const listener of this.shared.failures ?? []) listener(error);
-            }
-          }));
+        : (this.shared.host = new Host(
+            this.shared.command,
+            hostEnvironment(this.shared.env, this.shared.libraryPath),
+            (error) => {
+              if (!this.shared.closed) {
+                for (const listener of this.shared.failures ?? []) listener(error);
+              }
+            },
+          ));
     await host.ready;
     options.signal?.throwIfAborted();
     if (host.failure) throw host.failure;

@@ -21,6 +21,28 @@ export const MACOS_DEPLOYMENT_TARGETS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The CMake generator for the Windows build. `active` is VisualStudioVersion of the
+ * developer prompt, whose nmake builds OpenSSL; `installed` is the newest version
+ * found; `known` is what this CMake offers (Visual Studio 2026 needs CMake 4.2).
+ */
+export function windowsGenerator({
+  override,
+  active,
+  installed,
+  known,
+}: {
+  override?: string | undefined;
+  active?: string | undefined;
+  installed?: string | undefined;
+  known: string;
+}): string {
+  if (override) return override;
+  const newest = "Visual Studio 18 2026";
+  const major = Number.parseInt(active || installed || "", 10);
+  return major === 18 && known.includes(newest) ? newest : "Visual Studio 17 2022";
+}
+
+/**
  * OpenSSL's compiled-in OPENSSLDIR, ENGINESDIR and MODULESDIR root. Nothing can be
  * created below /dev/null, so OpenSSL never reads files from a writable or
  * build-host path. On Windows it is under System32, writable only by the system.

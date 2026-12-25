@@ -24,7 +24,7 @@ Status: **early preview (0.0.2).** Tested against P4D 2026.1. Expect rough edges
 Download the archive for your platform from
 [Releases](https://github.com/runreal/rip4/releases): macOS (arm64, x64),
 Linux with glibc (arm64, x64) or Windows (x64). Extract it and run `rip4` from the
-extracted folder, or add the folder to your `PATH`. Keep `rip4` and `libp4x` side
+extracted folder, or add the folder to your `PATH`. Keep `rip4`, `ffi-rs.node` and `libp4x` side
 by side.
 
 ```bash
@@ -94,16 +94,20 @@ transport explicitly. Both transports identify themselves to the server as
 `rip4` and share a conformance suite against disposable P4D servers.
 
 The TypeScript packages also work independently of the terminal UI.
+After `vp run build` they run on Node.js 24 or later and in Electron's Node mode.
+An application that ships its own `libp4x` passes its path as `libraryPath` to
+`SidecarTransport.open`, or sets `RIP4_LIBP4X_PATH`. `RIP4_NODE` selects another
+Node.js executable for the session host.
 
-| Package           | Purpose                                                      |
-| ----------------- | ------------------------------------------------------------ |
-| `@rip4/p4`        | Typed Perforce commands over a pluggable transport           |
-| `@rip4/p4-native` | The `libp4x` shim, its `node:ffi` transport and session host |
-| `@rip4/review`    | UI-independent review and diff model                         |
-| `@rip4/core`      | Application state and use cases shared by front ends         |
-| `@rip4/swarm`     | Optional P4 Code Review (Swarm) client                       |
-| `@rip4/ai`        | Optional AI-assisted code review                             |
-| `@rip4/testkit`   | Pinned toolchain and disposable test servers                 |
+| Package           | Purpose                                                    |
+| ----------------- | ---------------------------------------------------------- |
+| `@rip4/p4`        | Typed Perforce commands over a pluggable transport         |
+| `@rip4/p4-native` | The `libp4x` shim, its `ffi-rs` transport and session host |
+| `@rip4/review`    | UI-independent review and diff model                       |
+| `@rip4/core`      | Application state and use cases shared by front ends       |
+| `@rip4/swarm`     | Optional P4 Code Review (Swarm) client                     |
+| `@rip4/ai`        | Optional AI-assisted code review                           |
+| `@rip4/testkit`   | Pinned toolchain and disposable test servers               |
 
 ## Development
 

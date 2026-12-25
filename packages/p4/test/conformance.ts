@@ -24,9 +24,14 @@ import {
   P4CommandError,
   rawBytes,
   clientFields,
+  diff2,
   dirs,
   have,
+  ignores,
+  printPair,
+  property,
   streams,
+  switchStream,
   syncEvents,
   where,
   workspaceSpec,
@@ -553,7 +558,95 @@ export function transportConformance(name: string, factory: TransportFactory): v
       const bound = await workspaceSpec(p4, "conf-stream");
       expect(bound.stream).toBe("//confstreams/main");
       expect(bound.view).toEqual(["//confstreams/main/... //conf-stream/..."]);
+
+      // Give main a file; rel branches from it at its (empty) state.
+      const streamRoot = server.workspaceRoot("conf-stream");
+      mkdirSync(streamRoot, { recursive: true });
+      writeFileSync(join(streamRoot, "only-main.txt"), "main\n");
+      const stock = { client: "conf-stream", cwd: streamRoot };
+      // A connection of its own: p4d 2026.1/3141402 reads the depot list once per
+      // connection, so one opened before the depot was made finds no file in it.
+      const streamed = new P4(
+        await factory(server, {
+          port: server.p4port,
+          user: "dev",
+          client: "conf-stream",
+          cwd: streamRoot,
+          env: server.env(),
+        }),
+        { strict: true },
+      );
+      await server.p4(["add", "only-main.txt"], stock);
+      await expect(switchStream(streamed, "//confstreams/rel")).rejects.toThrow(/files opened/);
+      await server.p4(["submit", "-d", "Stream file"], stock);
+      expect(await switchStream(streamed, "//confstreams/rel")).toEqual([]);
+      expect((await workspaceSpec(p4, "conf-stream")).stream).toBe("//confstreams/rel");
+      expect((await streamed.sync()).map((file) => file.action)).toEqual(["deleted"]);
+      const elsewhere = streamed.with({ client: "dev-main" });
+      const back = await switchStream(elsewhere, "//confstreams/main", {
+        client: "conf-stream",
+        sync: true,
+      });
+      expect(back.map((file) => [file.depotFile, file.action])).toEqual([
+        ["//confstreams/main/only-main.txt", "added"],
+      ]);
+      await expect(switchStream(streamed, "//confstreams/none")).rejects.toThrow(/exist/);
+      await expect(switchStream(streamed, "main")).rejects.toThrow("Enter a stream name");
+      await streamed.close();
       await server.p4(["client", "-d", "conf-stream"]);
+    });
+
+    test("diff2 pairs revisions and printPair reads both sides", async () => {
+      const app = "//depot/src/app.ts";
+      expect(await diff2(p4, `${app}#1`, `${app}#2`)).toEqual([
+        expect.objectContaining({
+          status: "content",
+          left: { depotFile: app, rev: 1, type: "text" },
+          right: { depotFile: app, rev: 2, type: "text" },
+        }),
+      ]);
+      const status = async (left: string, right: string, changedOnly = false) =>
+        (await diff2(p4, left, right, { changedOnly })).map((pair) => pair.status);
+      expect(await status(`${app}#1`, `${app}#1`)).toEqual(["identical"]);
+      expect(await status(`${app}#1`, `${app}#1`, true)).toEqual([]);
+      expect(await status("//depot/src/...@1", "//depot/src/...@2", true)).toEqual(["content"]);
+      expect(await diff2(p4, "//depot/none/a", "//depot/none/b")).toEqual([]);
+      const [left] = await diff2(p4, app, "//depot/none/a");
+      expect(left).toMatchObject({ status: "left only", left: { depotFile: app } });
+      expect(left).not.toHaveProperty("right");
+      const [right] = await diff2(p4, "//depot/none/a", app);
+      expect(right).toMatchObject({ status: "right only", right: { depotFile: app } });
+      expect(right).not.toHaveProperty("left");
+
+      const pair = await printPair(p4, `${app}#1`, `${app}#2`);
+      // Stock p4 writes text with CRLF to a Windows console stream; the library keeps LF.
+      const stock = async (path: string) =>
+        (await server.p4(["print", "-q", path])).stdout.replaceAll("\r\n", "\n");
+      expect(Buffer.from(pair.left!.content).toString()).toBe(await stock(`${app}#1`));
+      expect(Buffer.from(pair.right!.content).toString()).toBe(await stock(`${app}#2`));
+      expect(Object.keys(await printPair(p4, "//depot/none/a", app))).toEqual(["right"]);
+      await expect(printPair(p4, "//depot/src/...", app)).rejects.toThrow("Name one file");
+    });
+
+    test("property reads the value that applies, or nothing", async () => {
+      expect(await property(p4, "P4.Swarm.URL")).toBeUndefined();
+      const set = (value: string, sequence: string) =>
+        server.p4(["property", "-a", "-n", "P4.Swarm.URL", "-v", value, "-s", sequence]);
+      await set("https://old.example/", "1");
+      await set("https://swarm.example/", "2");
+      expect(await property(p4, "P4.Swarm.URL")).toBe("https://swarm.example/");
+      for (const sequence of ["1", "2"])
+        await server.p4(["property", "-d", "-n", "P4.Swarm.URL", "-s", sequence]);
+    });
+
+    test("ignores reports the paths P4IGNORE excludes", async () => {
+      const root = server.workspaceRoot("dev-main");
+      writeFileSync(join(root, ".rip4ignore"), "*.noise\n");
+      const paths = ["a.noise", "a b.noise", "a#1.noise", "a.txt"].map((name) => join(root, name));
+      expect(await ignores(p4, paths)).toEqual(paths.slice(0, 3));
+      expect(await ignores(p4, [paths[3]!])).toEqual([]);
+      expect((await p4.opened()).some((file) => file.depotFile.endsWith(".noise"))).toBe(false);
+      expect(await ignores(p4, [])).toEqual([]);
     });
 
     test("tagged records from the server have no prototype", async () => {

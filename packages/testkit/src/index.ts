@@ -3,6 +3,7 @@ export {
   MACOS_DEPLOYMENT_TARGETS,
   OPENSSL_UNUSED_DIR,
   REPO_ROOT,
+  windowsGenerator,
   type Toolchain,
 } from "./toolchain.ts";
 export { LAB_PASSWORD, LabServer, type P4Options, type P4Result } from "./server.ts";

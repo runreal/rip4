@@ -64,6 +64,12 @@ export function clientName(value: string): string {
   return value;
 }
 
+function streamName(value: string): string {
+  if (!value.startsWith("//") || /[\r\n@#%*]/.test(value))
+    throw new Error("Enter a stream name such as //streams/main");
+  return value;
+}
+
 /**
  * A client form as `client -o` returns it. `fields` keeps the record exactly
  * as sent so a save round-trips fields this client does not model; `strict`
@@ -133,8 +139,7 @@ export async function saveWorkspace(
   const fields = new Map(schemaFields.map((field) => [field.name, field]));
   if (clientName(draft.name) !== basis.name)
     throw new Error("The workspace name cannot be changed in this form");
-  if (draft.stream && (!draft.stream.startsWith("//") || /[\r\n@#%*]/.test(draft.stream)))
-    throw new Error("Enter a stream name such as //streams/main");
+  if (draft.stream) streamName(draft.stream);
   const form: TaggedRecord = {};
   for (const [key, value] of Object.entries(basis.fields)) {
     const name = key.replace(/\d+$/, "");
@@ -286,4 +291,29 @@ export async function streams(
       raw,
     };
   });
+}
+
+export interface SwitchStreamOptions {
+  /** The workspace to switch; the connection's own by default. */
+  client?: string;
+  /** Switch although the workspace has open files (`-f`). They stay open. */
+  force?: boolean;
+  /** Then sync the workspace, which the switch alone does not do. */
+  sync?: boolean;
+  signal?: AbortSignal;
+}
+/**
+ * `p4 client -s -S`: points an existing stream workspace at another stream.
+ * Returns the files that `sync` changed.
+ */
+export async function switchStream(
+  p4: P4,
+  stream: string,
+  { client, force, sync, signal }: SwitchStreamOptions = {},
+): Promise<SyncedFile[]> {
+  const run = signal ? { signal } : {};
+  const name = client === undefined ? [] : [clientName(client)];
+  await p4.run("client", ["-s", ...(force ? ["-f"] : []), "-S", streamName(stream), ...name], run);
+  if (!sync) return [];
+  return (client === undefined ? p4 : p4.with({ client })).sync([], run);
 }

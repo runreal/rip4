@@ -70,7 +70,7 @@ try {
     assert.equal((await stat(join(folder, file.file))).size, file.bytes);
   }
   const notices = await readFile(join(folder, "THIRD_PARTY_NOTICES.md"), "utf8");
-  for (const required of ["Perforce P4API", "OpenSSL", "Node.js"])
+  for (const required of ["Perforce P4API", "OpenSSL", "Node.js", "ffi-rs", "libffi"])
     assert.ok(notices.includes(required), `Missing notice: ${required}`);
   // The bundle's libp4x is audited again here, independently of package.ts.
   const shimName = metadata.files.find(({ file }) => file.startsWith("libp4x."))!.file;
@@ -181,10 +181,19 @@ try {
     assert.match(invalid.stdout, /Transport: cli/);
     assert.doesNotMatch(invalid.stdout, /Native: libp4x ABI/);
 
-    // A connection failure is an operational error, not fallback eligibility.
-    // The installed native session remains selected before connecting to p4d.
+    // So does a bundle without the ffi-rs addon, which loads the library.
     await rm(library);
     await rename(join(dirname(library), "hidden-shim"), library);
+    const addon = join(folder, "ffi-rs.node");
+    await rename(addon, join(folder, "hidden-addon"));
+    const noAddon = check(["doctor"], stock);
+    assert.equal(noAddon.status, 0, noAddon.output);
+    assert.match(noAddon.stdout, /Native: rip4 native load: [^]*ffi-rs\.node/);
+    assert.match(noAddon.stdout, /Transport: cli/);
+    await rename(join(folder, "hidden-addon"), addon);
+
+    // A connection failure is an operational error, not fallback eligibility.
+    // The installed native session remains selected before connecting to p4d.
     const noReplay = check(["doctor"], { ...stock, P4PORT: "127.0.0.1:1" });
     assert.match(noReplay.stdout, /Transport: native/);
     console.log(

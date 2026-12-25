@@ -325,3 +325,26 @@ export const FilesSchema = schema("files", {
   time: epoch,
 });
 export type DepotFile = Infer<typeof FilesSchema>;
+
+/** `diff2`. A pair without a counterpart has the fields of one side only. */
+export const Diff2Schema = schema("diff2", {
+  status: oneOf("content", "types", "identical", "left only", "right only"),
+  depotFile: opt(str),
+  rev: opt(int),
+  type: opt(str),
+  depotFile2: opt(str),
+  rev2: opt(int),
+  type2: opt(str),
+});
+export type Diff2Record = Infer<typeof Diff2Schema>;
+
+/** `property -l -n`. */
+export const PropertySchema = schema("property", {
+  name: str,
+  sequence: int,
+  value: str,
+  time: epoch,
+  modified: str,
+  modifiedBy: str,
+});
+export type PropertyRecord = Infer<typeof PropertySchema>;

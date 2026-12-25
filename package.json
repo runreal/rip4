@@ -35,7 +35,7 @@
     "bench:transport": "vpx packages/p4-native/bench/transport.ts",
     "tui": "vpx --disable-warning=ExperimentalWarning apps/tui/src/main.ts",
     "lab:fetch": "vpx packages/testkit/src/cli.ts fetch",
-    "build": "tsc -p packages/p4/tsconfig.build.json && tsc -p packages/review/tsconfig.build.json && tsc -p packages/swarm/tsconfig.build.json && tsc -p packages/ai/tsconfig.build.json && tsc -p packages/core/tsconfig.build.json",
+    "build": "tsc -p packages/p4/tsconfig.build.json && tsc -p packages/p4-native/tsconfig.build.json && tsc -p packages/review/tsconfig.build.json && tsc -p packages/swarm/tsconfig.build.json && tsc -p packages/ai/tsconfig.build.json && tsc -p packages/core/tsconfig.build.json",
     "lint": "vp lint",
     "format": "vp fmt",
     "format:check": "vp fmt --check",

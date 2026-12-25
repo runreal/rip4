@@ -25,3 +25,11 @@ export * from "./submit.ts";
 export * from "./files.ts";
 
 export * from "./port.ts";
+
+export * from "./settings.ts";
+
+export * from "./ignore.ts";
+
+export * from "./diff.ts";
+
+export * from "./properties.ts";

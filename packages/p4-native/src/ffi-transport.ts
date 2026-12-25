@@ -1,5 +1,9 @@
-import { DynamicLibrary, exportArrayBufferView, getRawPointer, toArrayBuffer } from "node:ffi";
+// libp4x through ffi-rs. ffi-rs works on every Node.js and Electron runtime that
+// loads N-API addons (`node:ffi` needs Node 26), but it has no raw pointers into
+// JavaScript memory and no callbacks from other threads, so this uses the polled
+// half of the ABI only (p4x_connect_*, p4x_exec_*).
 import { existsSync } from "node:fs";
+import { DataType, close, define, isNullPointer, open, type JsExternal } from "ffi-rs";
 import { compiled, defaultLibraryPath } from "./executable.ts";
 import {
   PROG_NAME,
@@ -12,9 +16,8 @@ import {
 import { formatForm } from "./form.ts";
 import type { HostSettings } from "./session-control.ts";
 
-const ABI_VERSION = 6;
-const NULL_PTR = 0n;
-/** `p4x_run` return codes (p4x.h). */
+const ABI_VERSION = 7;
+/** `p4x_run` and `p4x_exec_*` status codes (p4x.h). */
 export const RunStatus = {
   Complete: 0,
   Disconnected: 1,
@@ -23,81 +26,108 @@ export const RunStatus = {
   Stopped: 4,
 } as const;
 export type RunStatus = (typeof RunStatus)[keyof typeof RunStatus];
-
-const PROMPT_MERGE = 1;
-/** What a native prompt callback asks for: input text, or a manual merge decision. */
 export type NativePrompt = ({ kind: "text" } & Prompt) | { kind: "merge"; files: MergeFiles };
+
+/** `p4x_connect_poll` and `p4x_exec_poll` codes (p4x.h). */
+const CONNECT_READY = 1;
+const Event = {
+  None: 0,
+  Output: 1,
+  Prompt: 2,
+  Merge: 3,
+  Done: 4,
+  BufferTooSmall: 5,
+} as const;
+const EVENT_META = 8;
+/** The reused poll buffer. Most events are about 64 KiB; a larger one gets its own buffer. */
+const POLL_BYTES = 256 * 1024;
+/** The bound of one event (p4x.h). */
+const MAX_EVENT = 16 * 1024 * 1024;
+/** How long one native wait lasts, and so how late a cancel can be noticed. */
+const POLL_MS = 25;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** A callback's `"pointer"` argument: node:ffi passes it as a bigint address. */
-function pointerArg(value: unknown): bigint {
-  if (typeof value !== "bigint") throw new TypeError(`expected a pointer, got ${typeof value}`);
-  return value;
-}
+/** ffi-rs keeps its open libraries by name, in one table for the whole process. */
+const LIBRARY = "rip4_p4x";
+const { External, I32, U32, U64, U8Array, Void } = DataType;
+const signature = <const R extends DataType>(retType: R, ...paramsType: DataType[]) => ({
+  library: LIBRARY,
+  retType,
+  paramsType,
+});
+const symbols = define({
+  p4x_abi_version: signature(U32),
+  p4x_set_client: signature(Void, External, U8Array),
+  p4x_set_cwd: signature(Void, External, U8Array),
+  p4x_disconnect: signature(I32, External),
+  p4x_connect_start: signature(External, U8Array, U64),
+  p4x_connect_poll: signature(I32, External, U32),
+  p4x_connect_cancel: signature(Void, External),
+  p4x_connect_finish: signature(External, External, U8Array, U64),
+  p4x_exec_start: signature(External, External, U8Array, U8Array, U64, U8Array, U64, I32),
+  p4x_exec_poll: signature(I32, External, U32, U8Array, U64, U8Array),
+  p4x_exec_answer: signature(I32, External, U8Array, I32),
+  p4x_exec_cancel: signature(Void, External),
+  p4x_exec_finish: signature(I32, External),
+});
 
-export { defaultLibraryPath } from "./executable.ts";
-
-const SYMBOLS = {
-  p4x_abi_version: { arguments: [], return: "uint32" },
-  p4x_connect: {
-    arguments: ["pointer", "uint64", "pointer", "pointer", "uint64"],
-    return: "pointer",
-  },
-  p4x_set_client: { arguments: ["pointer", "pointer"], return: "void" },
-  p4x_set_cwd: { arguments: ["pointer", "pointer"], return: "void" },
-  p4x_run: {
-    arguments: [
-      "pointer",
-      "pointer",
-      "pointer",
-      "uint64",
-      "pointer",
-      "uint64",
-      "pointer",
-      "pointer",
-      "pointer",
-      "int32",
-    ],
-    return: "int32",
-  },
-  p4x_disconnect: { arguments: ["pointer"], return: "int32" },
-} as const;
-
-export function probeLibrary(): number {
-  const { lib, symbols } = load(defaultLibraryPath());
-  try {
-    return symbols.p4x_abi_version();
-  } finally {
-    lib.close();
-  }
-}
-
-function load(path: string) {
+function openLibrary(path: string): number {
   if (!existsSync(path))
     throw new Error(
       compiled
         ? `libp4x is missing at ${path}; restore it from the matching rip4 bundle`
         : `libp4x not built at ${path}; run: vp run native:build`,
     );
-  const lib = new DynamicLibrary(path);
+  open({ library: LIBRARY, path });
   try {
-    const symbols = lib.getFunctions(SYMBOLS);
-    const actual = symbols.p4x_abi_version();
-    if (actual !== ABI_VERSION) {
+    const actual = symbols.p4x_abi_version([]);
+    if (actual !== ABI_VERSION)
       throw new Error(`libp4x ABI ${actual}, expected ${ABI_VERSION}; install the matching shim`);
-    }
-    return { lib, symbols };
+    return actual;
   } catch (error) {
-    lib.close();
+    close(LIBRARY);
     throw error;
   }
 }
 
+export function probeLibrary(): number {
+  const version = openLibrary(defaultLibraryPath());
+  close(LIBRARY);
+  return version;
+}
+
+/**
+ * Opens libp4x for this thread and every worker started afterwards. ffi-rs
+ * keeps libraries and the symbols found in them in process-wide tables with no
+ * lock (`LIBRARY_MAP` in its lib.rs), and adds a symbol on its first call. So
+ * one thread opens the library and calls every function once, while no other
+ * thread uses ffi-rs; after that the tables are only read. Nothing closes the
+ * library again. Every call here has a NULL handle, which libp4x ignores.
+ */
+export function preloadLibrary(): void {
+  openLibrary(defaultLibraryPath());
+  const none = Buffer.alloc(EVENT_META);
+  // Empty settings are refused: the way to get a NULL `External`.
+  const null_ = symbols.p4x_connect_start([none, 0]);
+  symbols.p4x_connect_poll([null_, 0]);
+  symbols.p4x_connect_cancel([null_]);
+  symbols.p4x_connect_finish([null_, none, 0]);
+  symbols.p4x_set_client([null_, none]);
+  symbols.p4x_set_cwd([null_, none]);
+  symbols.p4x_exec_start([null_, none, none, 0, none, 0, 0]);
+  symbols.p4x_exec_poll([null_, 0, none, 0, none]);
+  symbols.p4x_exec_answer([null_, none, -1]);
+  symbols.p4x_exec_cancel([null_]);
+  symbols.p4x_exec_finish([null_]);
+  symbols.p4x_disconnect([null_]);
+}
+
 /** NUL-separated list; always at least one byte so the pointer is valid. */
-function packed(items: readonly CommandArg[]): Uint8Array {
+function packed(items: readonly CommandArg[]): Buffer {
   const words = items.map((item) => (typeof item === "string" ? encoder.encode(item) : item));
-  const data = new Uint8Array(
+  const data = Buffer.alloc(
     Math.max(
       1,
       words.reduce((total, word) => total + word.length + 1, 0),
@@ -114,84 +144,27 @@ function packed(items: readonly CommandArg[]): Uint8Array {
 
 const cstring = (text: string) => packed([text]);
 
-/** Keep ArrayBufferViews reachable across synchronous FFI calls taking raw pointers. */
-function keepAlive(views: readonly (ArrayBufferView | undefined)[]): number {
-  let bytes = 0;
-  for (const view of views) if (view) bytes += view.byteLength;
-  return bytes;
+function readPrompt(kind: number, text: string, secret: boolean): NativePrompt | undefined {
+  if (kind === Event.Prompt) return { kind: "text", text, secret };
+  const [base, yours, theirs, result] = text.split("\n");
+  if (!base || !yours || !theirs || !result) return undefined;
+  return { kind: "merge", files: { base, yours, theirs, result } };
 }
 
+/**
+ * One P4API connection. The process must have called `preloadLibrary` first.
+ * Calls block this thread, but never for longer than `POLL_MS` inside native
+ * code, except `reset` during a command or connect that P4API will not stop.
+ */
 export class FfiConnection {
-  private handle: bigint = NULL_PTR;
+  private handle: JsExternal | undefined;
   private bound: { client?: string; cwd?: string } = {};
-  private readonly loaded = load(defaultLibraryPath());
-  private get library() {
-    return this.loaded.lib;
-  }
-  private get symbols() {
-    return this.loaded.symbols;
-  }
-
-  private context:
-    | {
-        output(bytes: Uint8Array): boolean;
-        prompt(value: NativePrompt): Uint8Array | undefined;
-        failure: unknown;
-      }
-    | undefined;
-  private readonly out: bigint;
-  private readonly ask: bigint;
-
-  constructor() {
-    this.out = this.library.registerCallback(
-      { arguments: ["pointer", "uint64"], return: "int32" },
-      (data, len) => {
-        try {
-          const size = Number(len);
-          const bytes = size
-            ? new Uint8Array(toArrayBuffer(pointerArg(data), size))
-            : new Uint8Array(0);
-          return this.context!.output(bytes) ? 1 : 0;
-        } catch (error) {
-          this.context!.failure = error;
-          return 0;
-        }
-      },
-    );
-    this.ask = this.library.registerCallback(
-      {
-        arguments: ["int32", "pointer", "uint64", "int32", "pointer", "uint64"],
-        return: "int32",
-      },
-      (kind, data, len, secret, dest, capacity) => {
-        try {
-          const size = Number(len);
-          const text = size
-            ? decoder.decode(new Uint8Array(toArrayBuffer(pointerArg(data), size)))
-            : "";
-          let request: NativePrompt;
-          if (kind === PROMPT_MERGE) {
-            const [base, yours, theirs, result] = text.split("\n");
-            if (!base || !yours || !theirs || !result) return -1;
-            request = { kind: "merge", files: { base, yours, theirs, result } };
-          } else request = { kind: "text", text, secret: !!secret };
-          const answer = this.context!.prompt(request);
-          if (!answer || answer.length >= Number(capacity)) return -1;
-          if (answer.length > 0) exportArrayBufferView(answer, pointerArg(dest), answer.length);
-          const length = answer.length;
-          answer.fill(0);
-          return length;
-        } catch (error) {
-          this.context!.failure = error;
-          return -1;
-        }
-      },
-    );
-  }
+  private readonly buffer = Buffer.alloc(POLL_BYTES);
+  private readonly meta = Buffer.alloc(EVENT_META);
 
   /** Whether a server connection is open (the next `run` does not connect). */
   get connected(): boolean {
-    return this.handle !== NULL_PTR;
+    return this.handle !== undefined;
   }
 
   /**
@@ -199,7 +172,7 @@ export class FfiConnection {
    * `cancel` (index 0) stops a connect that waits on the server.
    */
   connect(options: HostSettings, cancel?: Int32Array, env: NodeJS.ProcessEnv = process.env): void {
-    if (this.handle !== NULL_PTR) return;
+    if (this.handle) return;
     const { port, user, client, charset, host, cwd } = options;
     const settings: string[] = [`prog=${PROG_NAME}`, `version=${PROG_VERSION}`];
     const add = (key: string, value: string | undefined) =>
@@ -214,16 +187,17 @@ export class FfiConnection {
     add("trust", env.P4TRUST);
     add("enviro", env.P4ENVIRO);
     const bytes = packed(settings);
-    const error = new Uint8Array(512);
-    const handle = this.symbols.p4x_connect(
-      getRawPointer(bytes),
-      BigInt(bytes.length),
-      cancel ? getRawPointer(cancel) : NULL_PTR,
-      getRawPointer(error),
-      BigInt(error.length),
-    );
-    keepAlive([bytes, cancel, error]);
-    if (handle === NULL_PTR) {
+    const connecting = symbols.p4x_connect_start([bytes, bytes.length]);
+    if (isNullPointer(connecting)) throw new Error("P4API connect failed: no thread could start");
+    let cancelled = false;
+    while (symbols.p4x_connect_poll([connecting, POLL_MS]) !== CONNECT_READY) {
+      if (cancelled || !cancel || Atomics.load(cancel, 0) === 0) continue;
+      cancelled = true;
+      symbols.p4x_connect_cancel([connecting]);
+    }
+    const error = Buffer.alloc(512);
+    const handle = symbols.p4x_connect_finish([connecting, error, error.length]);
+    if (isNullPointer(handle)) {
       const end = error.indexOf(0);
       throw new Error(
         `P4API connect failed: ${decoder.decode(end >= 0 ? error.subarray(0, end) : error)}`,
@@ -235,7 +209,8 @@ export class FfiConnection {
 
   /**
    * `cancel` is a shared 32-bit word (index 0 of the view); setting it to
-   * non-zero from any thread stops the command. The shim reads it natively.
+   * non-zero from any thread stops the command. `output` owns the bytes it is
+   * given and returns false to stop the command.
    */
   run(
     options: HostSettings,
@@ -243,7 +218,7 @@ export class FfiConnection {
     args: readonly CommandArg[],
     inputRecord: TaggedRecord | undefined,
     progress: boolean,
-    output: (bytes: Uint8Array) => boolean,
+    output: (bytes: Uint8Array<ArrayBuffer>) => boolean,
     cancel: Int32Array,
     prompt: (value: NativePrompt) => Uint8Array | undefined,
   ): RunStatus {
@@ -253,55 +228,106 @@ export class FfiConnection {
       if (Atomics.load(cancel, 0) !== 0) return RunStatus.Cancelled;
       throw error;
     }
-    const { symbols, bound } = this;
-    const handle = this.handle;
+    const { bound } = this;
+    const handle = this.handle!;
     const { client, cwd } = options;
     if (client && client !== bound.client) {
-      const clientBytes = cstring(client);
-      symbols.p4x_set_client(handle, getRawPointer(clientBytes));
-      keepAlive([clientBytes]);
+      symbols.p4x_set_client([handle, cstring(client)]);
       bound.client = client;
     }
     if (cwd && cwd !== bound.cwd) {
-      const cwdBytes = cstring(cwd);
-      symbols.p4x_set_cwd(handle, getRawPointer(cwdBytes));
-      keepAlive([cwdBytes]);
+      symbols.p4x_set_cwd([handle, cstring(cwd)]);
       bound.cwd = cwd;
     }
-    const commandBytes = cstring(command);
     const packedArgs = packed(args);
-    const input = inputRecord ? encoder.encode(formatForm(inputRecord)) : undefined;
-    const context = { output, prompt, failure: undefined as unknown };
-    this.context = context;
+    const input = Buffer.from(inputRecord ? formatForm(inputRecord) : "");
+    const exec = symbols.p4x_exec_start([
+      handle,
+      cstring(command),
+      packedArgs,
+      args.length ? packedArgs.length : 0,
+      input,
+      input.length,
+      progress ? 1 : 0,
+    ]);
+    if (isNullPointer(exec)) throw new Error("P4API could not start the command");
+    let status: RunStatus;
     try {
-      const status = symbols.p4x_run(
-        handle,
-        getRawPointer(commandBytes),
-        getRawPointer(packedArgs),
-        BigInt(args.length ? packedArgs.length : 0),
-        input?.length ? getRawPointer(input) : NULL_PTR,
-        BigInt(input?.length ?? 0),
-        getRawPointer(cancel),
-        this.out,
-        this.ask,
-        progress ? 1 : 0,
-      ) as RunStatus;
-      if (context.failure) throw context.failure;
-      return status;
+      this.pump(exec, output, cancel, prompt);
     } finally {
-      keepAlive([commandBytes, packedArgs, input, cancel]);
-      this.context = undefined;
+      // Also ends the command when a callback threw.
+      status = symbols.p4x_exec_finish([exec]) as RunStatus;
+    }
+    // The command can end before this thread passes a cancel on. It still counts as
+    // cancelled, so that the connection is replaced.
+    return status === RunStatus.Complete && Atomics.load(cancel, 0) !== 0
+      ? RunStatus.Cancelled
+      : status;
+  }
+
+  /** Delivers events until the command has ended. */
+  private pump(
+    exec: JsExternal,
+    output: (bytes: Uint8Array<ArrayBuffer>) => boolean,
+    cancel: Int32Array,
+    prompt: (value: NativePrompt) => Uint8Array | undefined,
+  ): void {
+    const { meta } = this;
+    let buffer = this.buffer;
+    let cancelled = false;
+    const stop = () => {
+      if (!cancelled) symbols.p4x_exec_cancel([exec]);
+      cancelled = true;
+    };
+    for (;;) {
+      if (Atomics.load(cancel, 0) !== 0) stop();
+      const kind = symbols.p4x_exec_poll([exec, POLL_MS, buffer, buffer.length, meta]);
+      const length = meta.readUInt32LE(0);
+      switch (kind) {
+        case Event.None:
+          break;
+        case Event.Done:
+          return;
+        case Event.BufferTooSmall:
+          if (length > MAX_EVENT) throw new Error("libp4x reported an impossible event size");
+          buffer = Buffer.alloc(length);
+          break;
+        case Event.Output: {
+          const bytes = new Uint8Array(buffer.subarray(0, length));
+          buffer = this.buffer;
+          if (!output(bytes)) stop();
+          break;
+        }
+        case Event.Prompt:
+        case Event.Merge: {
+          const text = decoder.decode(buffer.subarray(0, length));
+          buffer = this.buffer;
+          const request = readPrompt(kind, text, meta.readUInt32LE(4) !== 0);
+          const answer = request && prompt(request);
+          // A cancelled prompt ends the command. Refusing it instead would let the
+          // command complete, and its connection would be used again.
+          if (Atomics.load(cancel, 0) !== 0) {
+            answer?.fill(0);
+            stop();
+            break;
+          }
+          // -1 refuses. The shim also refuses an answer that is too long for it.
+          const bytes = Buffer.alloc(Math.max(1, answer?.length ?? 0));
+          if (answer) bytes.set(answer);
+          const accepted = symbols.p4x_exec_answer([exec, bytes, answer ? answer.length : -1]);
+          bytes.fill(0);
+          answer?.fill(0);
+          if (accepted !== 0) symbols.p4x_exec_answer([exec, bytes, -1]);
+          break;
+        }
+        default:
+          throw new Error(`libp4x returned an unknown event ${kind}`);
+      }
     }
   }
 
   reset(): void {
-    if (this.handle !== NULL_PTR) this.symbols.p4x_disconnect(this.handle);
-    this.handle = NULL_PTR;
-  }
-  close(): void {
-    this.reset();
-    this.library.unregisterCallback(this.out);
-    this.library.unregisterCallback(this.ask);
-    this.library.close();
+    if (this.handle) symbols.p4x_disconnect([this.handle]);
+    this.handle = undefined;
   }
 }
