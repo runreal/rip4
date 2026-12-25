@@ -38,7 +38,12 @@ test("a server with auth.id names the account group its tickets are stored under
   try {
     await seed(server);
     await server.p4(["configure", "set", "auth.id=lab-cluster"]);
-    const transport = new CliTransport({ port: server.p4port, user: "dev", env: server.env() });
+    const transport = new CliTransport({
+      port: server.p4port,
+      user: "dev",
+      env: server.env(),
+      executable: server.toolchain.p4,
+    });
     const info = await new P4(transport, { strict: true }).info();
     expect(info.serverCluster).toBe("lab-cluster");
     await transport.close();
