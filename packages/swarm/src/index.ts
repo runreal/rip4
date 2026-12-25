@@ -65,6 +65,8 @@ export interface SwarmReviewFilter {
   /** Any of these states. */
   readonly state?: SwarmReviewState | readonly SwarmReviewState[];
   readonly currentUser?: "author" | "participant";
+  /** Only reviews of this changelist. */
+  readonly change?: number;
   readonly max?: number;
   readonly after?: number;
 }
@@ -391,6 +393,7 @@ export class SwarmClient {
     if (participant !== undefined) query.set("participants[]", userName(participant));
     for (const state of filter.state === undefined ? [] : [filter.state].flat())
       query.append("state[]", reviewState(state));
+    if (filter.change !== undefined) query.set("change[]", String(positive(filter.change)));
     if (filter.after !== undefined) query.set("after", String(positive(filter.after)));
     return parseReviewList(
       await this.request("/api/v9/reviews?" + query, { signal }),

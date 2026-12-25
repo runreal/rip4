@@ -564,3 +564,15 @@ test("a list can ask for several states", async () => {
   await swarm.list();
   expect(seen).toEqual([["needsReview", "approved"], ["rejected"], []]);
 });
+
+test("a list can ask for the reviews of one changelist", async () => {
+  const seen: (string | null)[] = [];
+  const swarm = client((url) => {
+    if (url.pathname.endsWith("/api/version")) return Response.json(version);
+    seen.push(url.searchParams.get("change[]"));
+    return Response.json({ reviews: [], lastSeen: null, totalCount: 0 });
+  });
+  await swarm.list({ change: 8 });
+  await expect(swarm.list({ change: 0 })).rejects.toThrow();
+  expect(seen).toEqual(["8"]);
+});
