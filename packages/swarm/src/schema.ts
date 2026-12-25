@@ -36,12 +36,23 @@ export interface SwarmReviewVersion {
   readonly change: number;
   readonly archiveChange?: number;
   readonly pending: boolean;
+  readonly user?: string;
+  /** Seconds since the epoch, as Swarm reports every time. */
+  readonly time?: number;
+  readonly stream?: string;
 }
 export interface SwarmParticipant {
   readonly required?: boolean;
   readonly vote?: number;
   readonly voteVersion?: number;
   readonly voteStale?: boolean;
+}
+/** The size of a review's latest version, as Swarm counts it. */
+export interface SwarmComplexity {
+  readonly filesModified: number;
+  readonly linesAdded: number;
+  readonly linesEdited: number;
+  readonly linesDeleted: number;
 }
 export interface SwarmReview {
   readonly id: number;
@@ -52,6 +63,14 @@ export interface SwarmReview {
   readonly participants: Readonly<Record<string, SwarmParticipant>>;
   readonly versions: readonly SwarmReviewVersion[];
   readonly groups?: readonly string[];
+  readonly created?: number;
+  readonly updated?: number;
+  /** The review still has work that is shelved and not submitted. */
+  readonly pending?: boolean;
+  /** Submitted changelists of the review. */
+  readonly commits?: readonly number[];
+  readonly testStatus?: string;
+  readonly complexity?: SwarmComplexity;
 }
 export interface SwarmFile {
   readonly depotFile: string;
@@ -84,6 +103,9 @@ export interface SwarmComment {
   readonly body: string;
   readonly taskState: SwarmTaskState;
   readonly context: SwarmCommentContext;
+  readonly time?: number;
+  /** When the text was last changed; absent for an unedited comment. */
+  readonly edited?: number;
 }
 export interface SwarmVote {
   readonly value: -1 | 0 | 1;
@@ -138,6 +160,12 @@ const FIELDS = {
       "participantsData",
       "groups",
       "versions",
+      "created",
+      "updated",
+      "pending",
+      "commits",
+      "testStatus",
+      "complexity",
     ],
     ignored: [
       "aiEnabled",
@@ -146,53 +174,41 @@ const FIELDS = {
       "checkListStatus",
       "comments",
       "commitStatus",
-      "commits",
-      "complexity",
-      "created",
       "deployDetails",
       "deployStatus",
       "description-markdown",
       "hasReviewer",
-      "pending",
       "previousCheckListStatus",
       "previousTestStatus",
       "projects",
       "reviewerGroups",
       "stateLabel",
       "testDetails",
-      "testStatus",
       "type",
       "updateDate",
-      "updated",
     ],
   },
   reviewVersion: {
-    read: ["change", "pending", "archiveChange"],
-    ignored: ["addChangeMode", "difference", "stream", "streamSpecDifference", "time", "user"],
+    read: ["change", "pending", "archiveChange", "user", "time", "stream"],
+    ignored: ["addChangeMode", "difference", "streamSpecDifference"],
   },
   participant: { read: ["required", "vote"], ignored: [] },
   vote: { read: ["value", "version", "isStale"], ignored: [] },
   voteResult: { read: ["vote"], ignored: [] },
   created: { read: ["review"], ignored: [] },
   fileList: { read: ["root", "limited", "files"], ignored: [] },
+  complexity: {
+    read: ["files_modified", "lines_added", "lines_edited", "lines_deleted"],
+    ignored: [],
+  },
   file: { read: ["depotFile", "action", "type", "rev", "fileSize", "digest"], ignored: [] },
   commentPage: {
     read: ["comments", "lastSeen", "totalCount"],
     ignored: ["userDelayedNotificationCount"],
   },
   comment: {
-    read: ["id", "topic", "user", "body", "taskState", "context"],
-    ignored: [
-      "attachments",
-      "edited",
-      "flags",
-      "likes",
-      "notify",
-      "reactions",
-      "readBy",
-      "time",
-      "updated",
-    ],
+    read: ["id", "topic", "user", "body", "taskState", "context", "time", "edited"],
+    ignored: ["attachments", "flags", "likes", "notify", "reactions", "readBy", "updated"],
   },
   context: {
     read: ["comment", "file", "leftLine", "rightLine", "content", "version"],
@@ -330,6 +346,19 @@ function reviewVersion(value: unknown, mode: ParseMode): SwarmReviewVersion {
     change: id(row.change, "version.change"),
     pending: bool(row.pending, "version.pending"),
     ...optional("archiveChange", row.archiveChange, (x) => id(x, "version.archiveChange")),
+    ...optional("user", row.user, (x) => text(x, "version.user", 512)),
+    ...optional("time", row.time, (x) => id(x, "version.time", 0)),
+    ...optional("stream", row.stream, (x) => text(x, "version.stream", 4096)),
+  };
+}
+function complexity(value: unknown, mode: ParseMode): SwarmComplexity {
+  const row = shaped(value, "review.complexity", "complexity", mode);
+  const count = (key: string) => id(row[key], `review.complexity.${key}`, 0);
+  return {
+    filesModified: count("files_modified"),
+    linesAdded: count("lines_added"),
+    linesEdited: count("lines_edited"),
+    linesDeleted: count("lines_deleted"),
   };
 }
 function participant(value: unknown, mode: ParseMode): SwarmParticipant {
@@ -381,6 +410,19 @@ export function parseReview(
     versions: includeVersions
       ? array(row.versions, "review.versions", 10_000).map((x) => reviewVersion(x, mode))
       : [],
+    ...optional("created", row.created, (x) => id(x, "review.created", 0)),
+    ...optional("updated", row.updated, (x) => id(x, "review.updated", 0)),
+    ...optional("pending", row.pending, (x) => bool(x, "review.pending")),
+    ...optional("commits", row.commits, (x) =>
+      array(x, "review.commits", 10_000).map((commit) => id(commit, "review.commit")),
+    ),
+    ...optional("testStatus", row.testStatus, (x) => text(x, "review.testStatus", 128)),
+    // PHP sends an empty map as an empty array.
+    ...optional(
+      "complexity",
+      Array.isArray(row.complexity) && !row.complexity.length ? null : row.complexity,
+      (x) => complexity(x, mode),
+    ),
   };
 }
 /** GET /api/v9/reviews. */
@@ -512,6 +554,8 @@ export function parseComment(
     body: text(row.body, "comment.body", 262_144),
     taskState: taskState(row.taskState),
     context: context(row.context, mode),
+    ...optional("time", row.time, (x) => id(x, "comment.time", 0)),
+    ...optional("edited", row.edited, (x) => id(x, "comment.edited", 0)),
   };
 }
 /** GET /api/v11/comments/reviews/{id}: one page. */
