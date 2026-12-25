@@ -16,6 +16,7 @@ import {
 } from "@rip4/core";
 import {
   center,
+  createSelection,
   Dialog,
   drawBox,
   Input,
@@ -30,7 +31,7 @@ import {
 import { printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
-import { wrapTopLayerKeys } from "../modal-chrome.ts";
+import { enableOutsideDismiss, wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 const SCOPES: readonly ChangelistScope[] = ["workspace", "mine", "shared"];
@@ -60,6 +61,18 @@ export function createChangelistsPanel(
   let fileIndex = 0;
   let showShelf = false;
   let selectedKeys = new Set<string>();
+  const fileSelection = createSelection({
+    mode: () => "multiple",
+    values: () => files.map((f) => f.identity.key),
+    selected: () => [...selectedKeys],
+    has: (value) => selectedKeys.has(value),
+    set: (next) => {
+      // Always accept, so clearing an already empty selection still forgets the range anchor.
+      selectedKeys = new Set(next);
+      return true;
+    },
+    current: () => files[fileIndex]?.identity.key ?? "",
+  });
   let loading = false;
   let filesLoading = false;
   let busy = false;
@@ -95,7 +108,7 @@ export function createChangelistsPanel(
     errorText = "";
     confirmPlan = undefined;
     prompt = undefined;
-    selectedKeys.clear();
+    fileSelection.clear(null);
     void loadRows(frame);
   }
 
@@ -126,7 +139,7 @@ export function createChangelistsPanel(
         rows = loaded;
       }
       rowIndex = Math.min(rowIndex, Math.max(0, rows.length - 1));
-      selectedKeys.clear();
+      fileSelection.clear(null);
       void loadFiles(frame);
     } catch (error) {
       if (abort === req && (error as Error)?.name !== "AbortError") {
@@ -160,7 +173,7 @@ export function createChangelistsPanel(
       if (filesAbort !== req) return;
       files = loaded;
       fileIndex = Math.min(fileIndex, Math.max(0, files.length - 1));
-      selectedKeys.clear();
+      fileSelection.clear(null);
     } catch (error) {
       if (filesAbort === req && (error as Error)?.name !== "AbortError") {
         errorText = error instanceof Error ? error.message : String(error);
@@ -244,7 +257,7 @@ export function createChangelistsPanel(
       const op = shell.runChangelistChange(`Changelist ${action}`, req);
       const report = await op.result;
       status = summarizeChange(report);
-      selectedKeys.clear();
+      fileSelection.clear(null);
       await loadRows(frame);
     } catch (error) {
       errorText = error instanceof Error ? error.message : String(error);
@@ -265,7 +278,7 @@ export function createChangelistsPanel(
       const op = shell.runChangelistChange(`Changelist ${pending.label}`, pending.plan, true);
       const report = await op.result;
       status = summarizeChange(report);
-      selectedKeys.clear();
+      fileSelection.clear(null);
       await loadRows(frame);
     } catch (error) {
       errorText = error instanceof Error ? error.message : String(error);
@@ -608,6 +621,10 @@ export function createChangelistsPanel(
         ),
     );
 
+    enableOutsideDismiss(frame, {
+      dismissible: !busy && !confirmPlan && !prompt,
+      onClose: close,
+    });
     wrapTopLayerKeys(frame, (key: Key, trap) => {
       if (confirmPlan) {
         if (matchesShortcut(key, "y")) {
@@ -670,22 +687,31 @@ export function createChangelistsPanel(
         return true;
       }
       if (
+        (matchesShortcut(key, "shift+down") || matchesShortcut(key, "shift+up")) &&
+        frame.focused.startsWith("cl-files/") &&
+        files.length > 0
+      ) {
+        const delta = matchesShortcut(key, "shift+down") ? 1 : -1;
+        const next = Math.max(0, Math.min(files.length - 1, fileIndex + delta));
+        const target = files[next];
+        // Extend before moving: without an anchor the range starts at the current row.
+        if (target) fileSelection.extendTo(target.identity.key, key);
+        fileIndex = next;
+        return true;
+      }
+      if (
         matchesCommand(key, "changelists.toggle", bindings) &&
         frame.focused.startsWith("cl-files/")
       ) {
         const f = files[fileIndex];
-        if (f) {
-          if (selectedKeys.has(f.identity.key)) selectedKeys.delete(f.identity.key);
-          else selectedKeys.add(f.identity.key);
-        }
+        if (f) fileSelection.toggle(f.identity.key, key);
         return true;
       }
       if (
         matchesCommand(key, "changelists.select-all", bindings) &&
         frame.focused.startsWith("cl-files/")
       ) {
-        if (selectedKeys.size === files.length) selectedKeys.clear();
-        else selectedKeys = new Set(files.map((f) => f.identity.key));
+        fileSelection.toggleAll(key);
         return true;
       }
       if (matchesCommand(key, "changelists.new", bindings)) {

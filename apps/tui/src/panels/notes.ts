@@ -27,7 +27,7 @@ import {
 import { parseNoteScopeInput, printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
-import { wrapTopLayerKeys } from "../modal-chrome.ts";
+import { enableOutsideDismiss, wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 const NOTE_KINDS: readonly NoteKind[] = ["comment", "suggestion", "concern"];
@@ -383,6 +383,7 @@ export function createNotesAndRevisionsPanel(
           ),
       );
 
+      enableOutsideDismiss(frame, { onClose: close });
       wrapTopLayerKeys(frame, (key: Key, trap) => {
         if (key.name === "char" && key.alone && key.text === " ") {
           const cur = revisions[revIndex];
@@ -669,6 +670,10 @@ export function createNotesAndRevisionsPanel(
         ),
     );
 
+    enableOutsideDismiss(frame, {
+      dismissible: !composer && !confirmDelete && exported === undefined,
+      onClose: close,
+    });
     wrapTopLayerKeys(frame, (key: Key, trap) => {
       if (exported !== undefined) {
         if (matchesShortcut(key, "y")) {

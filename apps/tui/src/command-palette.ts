@@ -24,6 +24,7 @@ import {
   drawModalBackdrop,
   drawPill,
   drawRightAligned,
+  enableOutsideDismiss,
   onSurface,
 } from "./modal-chrome.ts";
 import type { Palette } from "./theme.ts";
@@ -188,7 +189,7 @@ function badgeStyleFor(tone: PaletteActionItem["badgeTone"], palette: Palette): 
 /**
  * Interactive floating Command Palette (`Ctrl+P` / `Ctrl+K`) over a dimmed backdrop scrim.
  *
- * Uses `tui@0.4.0` `Dialog.Root({ keys })` so arrow keys, PageUp/PageDown, Ctrl+N/Ctrl+P,
+ * Uses `tui` `Dialog.Root({ keys })` so arrow keys, PageUp/PageDown, Ctrl+N/Ctrl+P,
  * Tab (category cycle), and Enter (immediate execution) all work seamlessly while focus
  * remains in the search `Input` — no extra Tab needed to run a command.
  */
@@ -695,6 +696,7 @@ export function drawCommandPaletteDialog(
         );
       }),
   );
+  enableOutsideDismiss(frame, { onClose });
 }
 
 /**
@@ -883,4 +885,5 @@ export function drawKeyGuideDialog(
         );
       }),
   );
+  enableOutsideDismiss(frame, { onClose });
 }

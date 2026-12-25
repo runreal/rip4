@@ -272,6 +272,8 @@ export interface ShellSnapshot extends Pane {
   readonly workspaces: readonly Workspace[];
   readonly recent: readonly string[];
   readonly theme: Theme;
+  /** Persisted sidebar column width, when explicitly resized by the user. */
+  readonly sidebarColumns?: number | undefined;
   /** The last network estimate for `client`, with its age; never polled. */
   readonly workspaceSummary: MeasuredSummary | undefined;
   readonly syncReport: SyncReport | undefined;
@@ -568,6 +570,9 @@ export class ShellController {
       signal?.throwIfAborted();
       this.publish({
         theme: persisted.theme,
+        ...(persisted.sidebarColumns !== undefined
+          ? { sidebarColumns: persisted.sidebarColumns }
+          : {}),
         reviewed,
         recent: persisted.workspaces.find((item) => item.key === source.key)?.recent ?? [],
       });
@@ -1608,6 +1613,14 @@ export class ShellController {
     this.publish({ theme });
     void this.persistence
       .theme(theme)
+      .catch((error) => this.publish({ error: explainError(error) }));
+  }
+
+  setSidebarColumns(columns: number | undefined): void {
+    const next = columns === undefined ? undefined : Math.round(columns);
+    this.publish(next === undefined ? { sidebarColumns: undefined } : { sidebarColumns: next });
+    void this.persistence
+      .sidebarColumns(next)
       .catch((error) => this.publish({ error: explainError(error) }));
   }
 

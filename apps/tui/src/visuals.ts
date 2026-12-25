@@ -29,6 +29,7 @@ import {
   drawPill,
   drawRightAligned,
   drawSurfaceBox,
+  enableOutsideDismiss,
   onSurface,
 } from "./modal-chrome.ts";
 import { paletteFor, THEME_OPTIONS, type Palette } from "./theme.ts";
@@ -639,6 +640,7 @@ export function drawThemePickerDialog(
         }
       }),
   );
+  enableOutsideDismiss(frame, { onClose });
 }
 
 /**
@@ -750,6 +752,7 @@ export function drawInsightsDialog(
         }
       }),
   );
+  enableOutsideDismiss(frame, { onClose });
 }
 
 function drawInsightsOverview(
