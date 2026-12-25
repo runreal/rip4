@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { P4, P4CommandError, type P4Message } from "./client.ts";
 import type { Prompt, RunOptions } from "./transport.ts";
 import { parsePort } from "./port.ts";
@@ -153,6 +154,38 @@ export async function issueAllHostsTicket(
     user: status.user,
     ...(status.expiresIn !== undefined ? { expiresIn: status.expiresIn } : {}),
   };
+}
+/**
+ * The ticket `p4 login` stored for this account, for a service such as Swarm
+ * that signs in with it; undefined when there is none. Perforce writes one
+ * `address=user:ticket` line for each server and account, and keys it by the
+ * address the server reports in `info`, which can differ from P4PORT. Only the
+ * given addresses match, so one server's ticket never goes to another's service.
+ */
+export async function storedTicket(options: {
+  /** `env.P4TICKETS` of the resolved settings. */
+  ticketsFile: string;
+  /** Addresses of the server, preferred first; a transport prefix is ignored. */
+  addresses: readonly string[];
+  user: string;
+}): Promise<string | undefined> {
+  let text: string;
+  try {
+    text = await readFile(options.ticketsFile, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const tickets = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^([^=]+)=(.+):([A-Fa-f0-9]{32})$/.exec(line);
+    if (match?.[2] === options.user) tickets.set(match[1]!, match[3]!);
+  }
+  for (const address of options.addresses) {
+    const found = tickets.get(parsePort(address).address);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 export async function logout(p4: P4, signal?: AbortSignal): Promise<void> {
   await p4.run("logout", [], signal ? { signal } : {});
