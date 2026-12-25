@@ -159,8 +159,14 @@ export async function issueAllHostsTicket(
  * The ticket `p4 login` stored for this account, for a service such as Swarm
  * that signs in with it; undefined when there is none. Perforce writes one
  * `address=user:ticket` line for each server and account, and keys it by the
- * address the server reports in `info`, which can differ from P4PORT. Only the
- * given addresses match, so one server's ticket never goes to another's service.
+ * address the server reports in `info`, which can differ from P4PORT, or by
+ * `localhost:<auth.id>` when the server has one (`serverCluster` in `info`).
+ * As stock p4 2026.1 does, the first line that matches wins and case is ignored
+ * in the address.
+ *
+ * Only the given addresses match. What `info` reports is the server's own claim:
+ * a caller that sends the ticket elsewhere must not pass on the claim of a server
+ * that the user did not choose, or that server could name any other.
  */
 export async function storedTicket(options: {
   /** `env.P4TICKETS` of the resolved settings. */
@@ -179,10 +185,11 @@ export async function storedTicket(options: {
   const tickets = new Map<string, string>();
   for (const line of text.split(/\r?\n/)) {
     const match = /^([^=]+)=(.+):([A-Fa-f0-9]{32})$/.exec(line);
-    if (match?.[2] === options.user) tickets.set(match[1]!, match[3]!);
+    const address = match?.[1]!.toLowerCase();
+    if (match?.[2] === options.user && !tickets.has(address!)) tickets.set(address!, match[3]!);
   }
   for (const address of options.addresses) {
-    const found = tickets.get(parsePort(address).address);
+    const found = tickets.get(parsePort(address).address.toLowerCase());
     if (found !== undefined) return found;
   }
   return undefined;

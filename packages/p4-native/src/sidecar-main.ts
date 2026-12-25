@@ -1,4 +1,5 @@
 // One host process, one P4API owner Worker per connection identity and lane.
+import { writeSync } from "node:fs";
 import { getAsset } from "node:sea";
 import { Worker } from "node:worker_threads";
 import type { Lane, MergeFiles, TaggedRecord } from "@rip4/p4";
@@ -94,7 +95,8 @@ const STOP_GRACE_MS = 500;
 /**
  * Ends the host. P4API runs on threads of libp4x, which a terminated worker
  * leaves running, and process exit destroys P4API's globals under them. So cancel
- * the running commands and give them a moment to end first.
+ * the running commands and give them a moment to end first, and end without that
+ * cleanup when a native call still runs: a retired connect can take 75 s.
  */
 async function stop(): Promise<never> {
   closed = true;
@@ -103,17 +105,18 @@ async function stop(): Promise<never> {
     owner.queue.length = 0;
     if (owner.active) cancelActive(owner);
   }
-  while ([...owners.values()].some((owner) => owner.active) && Date.now() < deadline)
-    await new Promise((done) => setTimeout(done, 5));
-  for (const worker of [...[...owners.values()].map((owner) => owner.worker), ...retired])
-    worker.terminate();
-  process.exit(0);
+  while (isRunning() && Date.now() < deadline) await new Promise((done) => setTimeout(done, 5));
+  exit(0);
+}
+const isRunning = () => [...owners.values()].some((owner) => owner.active);
+function exit(code: number): never {
+  // On Windows this is TerminateProcess; neither runs static destructors or atexit.
+  if (isRunning() || retired.size > 0) process.kill(process.pid, "SIGKILL");
+  process.exit(code);
 }
 function fatal(error: unknown): never {
-  console.error(`rip4 host: ${(error as Error).message}`);
-  for (const worker of [...[...owners.values()].map((owner) => owner.worker), ...retired])
-    worker.terminate();
-  process.exit(2);
+  writeSync(2, `rip4 host: ${(error as Error).message}\n`);
+  exit(2);
 }
 process.stdout.on("error", (error: NodeJS.ErrnoException) => {
   if (error.code === "EPIPE") void stop();

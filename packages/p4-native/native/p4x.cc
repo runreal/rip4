@@ -82,6 +82,28 @@ void wipe(char *data, size_t length) {
     for (size_t i = 0; i < length; ++i) at[i] = 0;
 }
 
+// The entries of a buffer in which each ends with a NUL. The last one may lack it.
+std::vector<std::string> entries(const char *data, size_t length) {
+    std::vector<std::string> found;
+    for (size_t at = 0; data && at < length;) {
+        const void *end = std::memchr(data + at, 0, length - at);
+        const size_t size = end ? (size_t)(static_cast<const char *>(end) - (data + at)) : length - at;
+        found.emplace_back(data + at, size);
+        at += size + 1;
+    }
+    return found;
+}
+
+// An exception, in practice std::bad_alloc, must not leave a C function or a thread:
+// that would end the process and every other session in it.
+template <typename Result, typename Body> Result guarded(Result failed, Body body) noexcept {
+    try {
+        return body();
+    } catch (...) {
+        return failed;
+    }
+}
+
 // Reads a cancellation word (it may be NULL) that another thread may be setting.
 bool requested(const volatile int32_t *word) {
     if (!word) return false;
@@ -404,7 +426,9 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     void u64(uint64_t value) { for (unsigned i = 0; i < 8; ++i) out.push_back((char)(value >> (8 * i))); }
     void bytes(const char *data, size_t length) {
         if (stopped) return;
-        if (length > kMaxRecord || out.size() - recordAt + 4 + length > kMaxRecord) {
+        // A transfer thread can start a record behind many others that it could not flush.
+        if (length > kMaxRecord || out.size() - recordAt + 4 + length > kMaxRecord ||
+            out.size() + 4 + length > kMaxBatch) {
             oversize = stopped = true;
             return;
         }
@@ -711,13 +735,9 @@ struct p4x_exec {
     NativeThread thread; // last: joined before the rest is destroyed
 };
 
-static int runCommand(p4x_conn *conn, const char *command, const char *args, size_t args_len, const char *input,
+static int runUnguarded(p4x_conn *conn, const char *command, const char *args, size_t args_len, const char *input,
                       size_t input_len, const volatile int32_t *cancel, StreamingSink &sink, bool progress) {
-    std::vector<std::string> words;
-    for (size_t at = 0; at < args_len;) {
-        words.emplace_back(args + at);
-        at += words.back().size() + 1;
-    }
+    std::vector<std::string> words = entries(args, args_len);
     std::vector<char *> argv;
     for (std::string &word : words) argv.push_back(word.data());
     StreamingUser ui(input, input_len, cancel, sink, progress);
@@ -732,20 +752,25 @@ static int runCommand(p4x_conn *conn, const char *command, const char *args, siz
     return conn->api.Dropped() ? P4X_RUN_DISCONNECTED : P4X_RUN_COMPLETE;
 }
 
-extern "C" {
+static int runCommand(p4x_conn *conn, const char *command, const char *args, size_t args_len, const char *input,
+                      size_t input_len, const volatile int32_t *cancel, StreamingSink &sink, bool progress) noexcept {
+    try {
+        return runUnguarded(conn, command, args, args_len, input, input_len, cancel, sink, progress);
+    } catch (...) {
+        // P4API was left in the middle of a command, so the connection cannot be used again.
+        conn->api.SetBreak(nullptr);
+        return P4X_RUN_DISCONNECTED;
+    }
+}
 
-uint32_t p4x_abi_version(void) { return P4X_ABI_VERSION; }
-
-p4x_conn *p4x_connect(const char *settings, size_t settings_len, const volatile int32_t *cancel, char *err,
-                      size_t err_len) {
+static p4x_conn *openConnection(const char *settings, size_t settings_len, const volatile int32_t *cancel, char *err,
+                                size_t err_len) {
     std::call_once(tlsTimeout, [] {
         if (!p4tunable.IsSet("ssl.client.timeout")) p4tunable.Set("ssl.client.timeout=10");
     });
-    p4x_conn *conn = new p4x_conn();
+    std::unique_ptr<p4x_conn> conn(new p4x_conn());
     std::string prog = "rip4", version = "0";
-    for (size_t at = 0; at < settings_len;) {
-        std::string entry(settings + at);
-        at += entry.size() + 1;
+    for (const std::string &entry : entries(settings, settings_len)) {
         size_t eq = entry.find('=');
         if (eq == std::string::npos) continue;
         std::string key = entry.substr(0, eq), value = entry.substr(eq + 1);
@@ -774,20 +799,39 @@ p4x_conn *p4x_connect(const char *settings, size_t settings_len, const volatile 
         if (guard.cancelled) fail(err, err_len, "rip4: connect cancelled");
         else if (guard.expired) fail(err, err_len, "rip4: the server accepted the connection but did not answer within 10 seconds");
         else fail(err, err_len, error);
-        delete conn;
         return nullptr;
     }
     // Per the public header, SetProg must follow Init.
     conn->api.SetProg(prog.c_str());
     conn->api.SetVersion(version.c_str());
-    return conn;
+    return conn.release();
+}
+
+extern "C" {
+
+uint32_t p4x_abi_version(void) { return P4X_ABI_VERSION; }
+
+p4x_conn *p4x_connect(const char *settings, size_t settings_len, const volatile int32_t *cancel, char *err,
+                      size_t err_len) {
+    try {
+        return openConnection(settings, settings_len, cancel, err, err_len);
+    } catch (...) {
+        fail(err, err_len, "rip4: out of memory while connecting");
+        return nullptr;
+    }
 }
 
 void p4x_set_client(p4x_conn *conn, const char *client) {
-    if (conn) conn->api.SetClient(client);
+    guarded(0, [&] {
+        if (conn) conn->api.SetClient(client);
+        return 0;
+    });
 }
 void p4x_set_cwd(p4x_conn *conn, const char *cwd) {
-    if (conn) conn->api.SetCwd(cwd);
+    guarded(0, [&] {
+        if (conn) conn->api.SetCwd(cwd);
+        return 0;
+    });
 }
 
 int p4x_run(p4x_conn *conn, const char *command, const char *args, size_t args_len,
@@ -799,26 +843,30 @@ int p4x_run(p4x_conn *conn, const char *command, const char *args, size_t args_l
 
 p4x_connecting *p4x_connect_start(const char *settings, size_t settings_len) {
     if (!settings || !settings_len) return nullptr;
-    std::unique_ptr<p4x_connecting> made(new p4x_connecting());
-    p4x_connecting *self = made.get();
-    self->settings.assign(settings, settings_len);
-    const bool started = self->thread.start([self] {
-        p4x_conn *conn = p4x_connect(self->settings.data(), self->settings.size(), self->cancel.word(), self->error,
-                                     sizeof(self->error));
-        std::lock_guard<std::mutex> hold(self->lock);
-        self->conn = conn;
-        self->ready = true;
-        self->changed.notify_all();
+    return guarded<p4x_connecting *>(nullptr, [&]() -> p4x_connecting * {
+        std::unique_ptr<p4x_connecting> made(new p4x_connecting());
+        p4x_connecting *self = made.get();
+        self->settings.assign(settings, settings_len);
+        const bool started = self->thread.start([self] {
+            p4x_conn *conn = p4x_connect(self->settings.data(), self->settings.size(), self->cancel.word(), self->error,
+                                         sizeof(self->error));
+            std::lock_guard<std::mutex> hold(self->lock);
+            self->conn = conn;
+            self->ready = true;
+            self->changed.notify_all();
+        });
+        return started ? made.release() : nullptr;
     });
-    return started ? made.release() : nullptr;
 }
 
 int p4x_connect_poll(p4x_connecting *self, uint32_t timeout_ms) {
     if (!self) return P4X_CONNECT_INVALID;
-    std::unique_lock<std::mutex> hold(self->lock);
-    const bool ready =
-        self->changed.wait_for(hold, std::chrono::milliseconds(timeout_ms), [&] { return self->ready; });
-    return ready ? P4X_CONNECT_READY : P4X_CONNECT_PENDING;
+    return guarded<int>(P4X_CONNECT_INVALID, [&]() -> int {
+        std::unique_lock<std::mutex> hold(self->lock);
+        const bool ready =
+            self->changed.wait_for(hold, std::chrono::milliseconds(timeout_ms), [&] { return self->ready; });
+        return ready ? P4X_CONNECT_READY : P4X_CONNECT_PENDING;
+    });
 }
 
 void p4x_connect_cancel(p4x_connecting *self) {
@@ -837,32 +885,35 @@ p4x_conn *p4x_connect_finish(p4x_connecting *self, char *err, size_t err_len) {
 p4x_exec *p4x_exec_start(p4x_conn *conn, const char *command, const char *args, size_t args_len, const char *input,
                          size_t input_len, int progress) {
     if (!conn || conn->busy || !command) return nullptr;
-    std::unique_ptr<p4x_exec> made(new p4x_exec());
-    p4x_exec *self = made.get();
-    self->conn = conn;
-    self->command = command;
-    if (args && args_len) self->args.assign(args, args_len);
-    self->hasInput = input && input_len;
-    if (self->hasInput) self->input.assign(input, input_len);
-    self->progress = progress != 0;
-    // StreamingUser takes the thread that makes it as the command's owner.
-    const bool started = self->thread.start([self] {
-        self->status = runCommand(self->conn, self->command.c_str(), self->args.data(), self->args.size(),
-                                  self->hasInput ? self->input.data() : nullptr, self->input.size(),
-                                  self->cancel.word(), self->sink, self->progress);
-        self->sink.finish(self->status);
+    return guarded<p4x_exec *>(nullptr, [&]() -> p4x_exec * {
+        std::unique_ptr<p4x_exec> made(new p4x_exec());
+        p4x_exec *self = made.get();
+        self->conn = conn;
+        self->command = command;
+        if (args && args_len) self->args.assign(args, args_len);
+        self->hasInput = input && input_len;
+        if (self->hasInput) self->input.assign(input, input_len);
+        self->progress = progress != 0;
+        // StreamingUser takes the thread that makes it as the command's owner.
+        const bool started = self->thread.start([self] {
+            self->status = runCommand(self->conn, self->command.c_str(), self->args.data(), self->args.size(),
+                                      self->hasInput ? self->input.data() : nullptr, self->input.size(),
+                                      self->cancel.word(), self->sink, self->progress);
+            self->sink.finish(self->status);
+        });
+        if (!started) return nullptr;
+        conn->busy = true;
+        return made.release();
     });
-    if (!started) return nullptr;
-    conn->busy = true;
-    return made.release();
 }
 
 int p4x_exec_poll(p4x_exec *self, uint32_t timeout_ms, uint8_t *buffer, size_t capacity, uint8_t *meta) {
-    return self && meta ? self->sink.poll(timeout_ms, buffer, buffer ? capacity : 0, meta) : P4X_EVENT_INVALID;
+    if (!self || !meta) return P4X_EVENT_INVALID;
+    return guarded<int>(P4X_EVENT_INVALID, [&] { return self->sink.poll(timeout_ms, buffer, buffer ? capacity : 0, meta); });
 }
 
 int p4x_exec_answer(p4x_exec *self, const uint8_t *answer, int32_t length) {
-    return self ? self->sink.reply(answer, length) : -1;
+    return self ? guarded(-1, [&] { return self->sink.reply(answer, length); }) : -1;
 }
 
 void p4x_exec_cancel(p4x_exec *self) {
@@ -884,11 +935,12 @@ int p4x_exec_finish(p4x_exec *self) {
 
 int p4x_disconnect(p4x_conn *conn) {
     if (!conn) return 0;
-    Error error;
-    conn->api.Final(&error);
-    int failed = error.Test();
-    delete conn;
-    return failed;
+    std::unique_ptr<p4x_conn> owned(conn);
+    return guarded(1, [&]() -> int {
+        Error error;
+        owned->api.Final(&error);
+        return error.Test();
+    });
 }
 
 }  // extern "C"

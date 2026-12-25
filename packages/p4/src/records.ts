@@ -38,6 +38,8 @@ export const InfoSchema = schema("info", {
   // once `p4 serverid` is set; `serverEncryption` and `serverCertExpires` on ssl.
   ServerID: opt(str),
   serverName: opt(str),
+  // Observed on 2026.1/3141402 with `auth.id` set, which commit, edge and replica servers share.
+  serverCluster: opt(str),
   serverEncryption: opt(str),
   serverCertExpires: opt(str),
   caseHandling: str,
@@ -347,5 +349,8 @@ export const PropertySchema = schema("property", {
   time: epoch,
   modified: str,
   modifiedBy: str,
+  // Observed on 2026.1/3141402 for a value set for one user (-u) or group (-g).
+  appliesToType: opt(str),
+  appliesTo: opt(str),
 });
 export type PropertyRecord = Infer<typeof PropertySchema>;

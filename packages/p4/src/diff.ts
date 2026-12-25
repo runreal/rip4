@@ -46,6 +46,9 @@ export async function diff2(
   });
 }
 
+/** `print` answers for these too, with no content. */
+const DELETED = new Set(["delete", "move/delete", "purge", "archive"]);
+
 /**
  * The content of two file revisions, for example `//depot/a.txt#3` and
  * `//depot/a.txt@=1234` (shelved). A side that does not exist, or is a deleted
@@ -60,7 +63,7 @@ export async function printPair(
   const one = async (path: string) => {
     const files = await p4.print([path]);
     if (files.length > 1) throw new Error(`Name one file to compare, not ${path}`);
-    return files[0];
+    return files[0] && DELETED.has(files[0].action) ? undefined : files[0];
   };
   const [before, after] = await Promise.all([one(left), one(right)]);
   return { ...(before ? { left: before } : {}), ...(after ? { right: after } : {}) };

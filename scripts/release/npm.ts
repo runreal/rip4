@@ -2,6 +2,8 @@
 // @rip4/p4, @rip4/p4-native and @rip4/swarm (compiled JavaScript), and @rip4/libp4x-<target>
 // with this platform's library. Publishing is left to a person. Every target's own
 // runner makes its library package; the JavaScript ones are the same everywhere.
+// `--pack` only packs and `--check` only checks, so that a release can store what it
+// packed before the check runs other people's packages.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -29,7 +31,9 @@ const windows = process.platform === "win32";
 function run(bin: string, args: string[], cwd: string, env = process.env): string {
   // npm is a batch file on Windows, which only a shell can start.
   const shell = windows && bin === "npm";
-  const result = spawnSync(bin, args, { cwd, env, encoding: "utf8", shell });
+  // Node joins the arguments for a shell without quoting them.
+  const argv = shell ? args.map((arg) => (/^[\w@./=:\\-]+$/.test(arg) ? arg : `"${arg}"`)) : args;
+  const result = spawnSync(bin, argv, { cwd, env, encoding: "utf8", shell });
   if (result.error) throw result.error;
   if (result.status !== 0)
     throw new Error(`${bin} ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
@@ -37,8 +41,9 @@ function run(bin: string, args: string[], cwd: string, env = process.env): strin
 }
 
 const out = join(REPO_ROOT, ".lab", "npm");
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
+const step = process.argv[2];
+if (step !== undefined && step !== "--pack" && step !== "--check")
+  throw new Error("Usage: npm.ts [--pack | --check]");
 const scratch = mkdtempSync(join(tmpdir(), "rip4 npm "));
 
 type Manifest = Record<string, unknown>;
@@ -58,8 +63,10 @@ function pack(name: string, manifest: Manifest, fill: (stage: string) => void): 
     `${JSON.stringify({ name, ...shared, ...manifest }, null, 2)}\n`,
   );
   run("npm", ["pack", "--pack-destination", out], stage);
-  return join(out, `${name.replace("@", "").replace("/", "-")}-${PROG_VERSION}.tgz`);
+  return tarball(name);
 }
+const tarball = (name: string) =>
+  join(out, `${name.replace("@", "").replace("/", "-")}-${PROG_VERSION}.tgz`);
 
 /** The repository's manifest without what only the workspace uses. */
 function library(folder: string, extra: Manifest = {}): string {
@@ -96,43 +103,52 @@ function library(folder: string, extra: Manifest = {}): string {
   );
 }
 
-try {
+function packAll(): void {
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
   const shim = defaultLibraryPath();
   if (!existsSync(shim)) throw new Error("Run vp run native:build before packing");
   const [os, cpu] = target.split("-");
-  const tarballs = [
-    library("p4"),
-    library("p4-native", {
-      optionalDependencies: Object.fromEntries(
-        TARGETS.map((name) => [`@rip4/libp4x-${name}`, PROG_VERSION]),
-      ),
-    }),
-    pack(
-      `@rip4/libp4x-${target}`,
-      {
-        description: `libp4x for ${target}: rip4's C interface to the Perforce P4API`,
-        os: [os],
-        cpu: [cpu],
-        ...(os === "linux" ? { libc: ["glibc"] } : {}),
-      },
-      (stage) => {
-        const copy = join(stage, basename(shim));
-        cpSync(shim, copy);
-        if (os === "linux") run("strip", ["--strip-debug", copy], stage);
-        const notices = readFileSync(join(REPO_ROOT, "THIRD_PARTY_NOTICES.md"), "utf8");
-        writeFileSync(
-          join(stage, "THIRD_PARTY_NOTICES.md"),
-          libraryNotices(readFileSync(copy), notices).text,
-        );
-      },
+  library("p4");
+  library("p4-native", {
+    optionalDependencies: Object.fromEntries(
+      TARGETS.map((name) => [`@rip4/libp4x-${name}`, PROG_VERSION]),
     ),
-    library("swarm"),
-  ];
+  });
+  library("swarm");
+  pack(
+    `@rip4/libp4x-${target}`,
+    {
+      description: `libp4x for ${target}: rip4's C interface to the Perforce P4API`,
+      os: [os],
+      cpu: [cpu],
+      ...(os === "linux" ? { libc: ["glibc"] } : {}),
+    },
+    (stage) => {
+      const copy = join(stage, basename(shim));
+      cpSync(shim, copy);
+      if (os === "linux") run("strip", ["--strip-debug", copy], stage);
+      const notices = readFileSync(join(REPO_ROOT, "THIRD_PARTY_NOTICES.md"), "utf8");
+      writeFileSync(
+        join(stage, "THIRD_PARTY_NOTICES.md"),
+        libraryNotices(readFileSync(copy), notices).text,
+      );
+    },
+  );
+}
 
-  // Install the tarballs the way a consumer would, away from this repository.
+/** Installs the tarballs the way a consumer would, away from this repository, and uses them. */
+async function check(): Promise<void> {
+  const tarballs = ["p4", "p4-native", `libp4x-${target}`, "swarm"].map((name) =>
+    tarball(`@rip4/${name}`),
+  );
+  for (const path of tarballs) if (!existsSync(path)) throw new Error(`${path} is not packed`);
   const consumer = join(scratch, "consumer");
   mkdirSync(consumer);
   const file = (path: string) => `file:${path}`;
+  const stub = join(scratch, "stub");
+  mkdirSync(stub);
+  writeFileSync(join(stub, "package.json"), JSON.stringify({ name: "stub", version: "0.0.0" }));
   const [p4, native, libp4x, swarm] = tarballs as [string, string, string, string];
   writeFileSync(
     join(consumer, "package.json"),
@@ -145,11 +161,20 @@ try {
         [`@rip4/libp4x-${target}`]: file(libp4x),
         "@rip4/swarm": file(swarm),
       },
-      // The other targets are not on the registry until they are published.
-      overrides: { "@rip4/p4": "$@rip4/p4", [`@rip4/libp4x-${target}`]: `$@rip4/libp4x-${target}` },
+      // Nothing named @rip4 may come from the registry, where anybody could have put it.
+      overrides: {
+        "@rip4/p4": "$@rip4/p4",
+        ...Object.fromEntries(
+          TARGETS.map((name) => [
+            `@rip4/libp4x-${name}`,
+            name === target ? `$@rip4/libp4x-${name}` : file(stub),
+          ]),
+        ),
+      },
     }),
   );
-  run("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error"], consumer);
+  const flags = ["--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"];
+  run("npm", ["install", ...flags], consumer);
   const server = await LabServer.start();
   try {
     await seed(server);
@@ -181,7 +206,12 @@ console.log(JSON.stringify({ userName, library: defaultLibraryPath() }));
   } finally {
     await server.stop();
   }
-  console.log(`Packed and used from a clean install:\n${tarballs.join("\n")}`);
+  console.log(`Used from a clean install:\n${tarballs.join("\n")}`);
+}
+
+try {
+  if (step !== "--check") packAll();
+  if (step !== "--pack") await check();
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
