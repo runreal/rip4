@@ -1,5 +1,11 @@
 import { expect, test } from "vite-plus/test";
-import { STRICT, swarmEndpoint, swarmResponseParsers } from "../src/index.ts";
+import {
+  STRICT,
+  parseCommentPage,
+  parseReviewDetail,
+  swarmEndpoint,
+  swarmResponseParsers,
+} from "../src/index.ts";
 import { bestPerEndpoint, readCaptures, sanitize, shapeDiff, shapeOf } from "./captures.ts";
 
 const captures = await readCaptures();
@@ -16,6 +22,25 @@ test.skipIf(captures.length === 0)(
     }
   },
 );
+
+test("a captured review and its comments carry their dates, size and versions", () => {
+  const body = (endpoint: string) => captures.find((row) => row.endpoint === endpoint)?.body;
+  const review = parseReviewDetail(body("review"), STRICT);
+  expect(review).toMatchObject({
+    created: 1795639190,
+    updated: 1795639204,
+    pending: true,
+    commits: [],
+    complexity: { filesModified: 1, linesAdded: 0, linesEdited: 1, linesDeleted: 0 },
+  });
+  expect(review.testStatus).toBeUndefined();
+  expect(review.versions).toEqual([
+    { change: 5, archiveChange: 6, pending: true, user: "author", time: 1795639202 },
+  ]);
+  const [first, reply] = parseCommentPage(body("comments"), 5, 100, STRICT).comments;
+  expect(first).toMatchObject({ time: 1795639203, edited: 1795639203 });
+  expect(reply?.edited).toBeUndefined();
+});
 
 test("capture tooling names endpoints, sanitises secrets and compares shapes", () => {
   expect(swarmEndpoint("GET", "/api/version")).toBe("version");

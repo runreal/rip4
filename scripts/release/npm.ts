@@ -1,5 +1,5 @@
 // Packs the npm packages into .lab/npm/ and checks them from a clean install:
-// @rip4/p4 and @rip4/p4-native (compiled JavaScript), and @rip4/libp4x-<target>
+// @rip4/p4, @rip4/p4-native and @rip4/swarm (compiled JavaScript), and @rip4/libp4x-<target>
 // with this platform's library. Publishing is left to a person. Every target's own
 // runner makes its library package; the JavaScript ones are the same everywhere.
 import assert from "node:assert/strict";
@@ -126,13 +126,14 @@ try {
         );
       },
     ),
+    library("swarm"),
   ];
 
   // Install the tarballs the way a consumer would, away from this repository.
   const consumer = join(scratch, "consumer");
   mkdirSync(consumer);
   const file = (path: string) => `file:${path}`;
-  const [p4, native, libp4x] = tarballs as [string, string, string];
+  const [p4, native, libp4x, swarm] = tarballs as [string, string, string, string];
   writeFileSync(
     join(consumer, "package.json"),
     JSON.stringify({
@@ -142,6 +143,7 @@ try {
         "@rip4/p4": file(p4),
         "@rip4/p4-native": file(native),
         [`@rip4/libp4x-${target}`]: file(libp4x),
+        "@rip4/swarm": file(swarm),
       },
       // The other targets are not on the registry until they are published.
       overrides: { "@rip4/p4": "$@rip4/p4", [`@rip4/libp4x-${target}`]: `$@rip4/libp4x-${target}` },
@@ -155,6 +157,8 @@ try {
       join(consumer, "check.js"),
       `import { P4 } from "@rip4/p4";
 import { SidecarTransport, defaultLibraryPath } from "@rip4/p4-native";
+import { SwarmClient } from "@rip4/swarm";
+new SwarmClient({ baseUrl: "https://swarm.invalid", user: "dev", ticket: () => "" });
 const transport = SidecarTransport.open(JSON.parse(process.env.SETTINGS));
 const { userName } = await new P4(transport).info();
 await transport.close();
