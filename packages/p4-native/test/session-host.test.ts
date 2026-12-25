@@ -5,7 +5,16 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
-import { collect, laneFor, P4, P4CommandError, authIssue, type ConnectionSettings } from "@rip4/p4";
+import {
+  CliTransport,
+  collect,
+  laneFor,
+  P4,
+  P4CommandError,
+  authIssue,
+  type ConnectionSettings,
+  type Transport,
+} from "@rip4/p4";
 import { LAB_PASSWORD, LabServer, seed } from "@rip4/testkit";
 import { defaultLibraryPath } from "../src/executable.ts";
 import { openTestHost } from "./fixture-host.ts";
@@ -505,3 +514,44 @@ test("connections that all start at once share one loaded library", async () => 
     }
   }
 }, 30000);
+
+test("a diff is command output, as from stock p4, and leaves the frame stream alone", async () => {
+  const cwd = server.workspaceRoot("dev-main");
+  const names = ["large.txt", "same.txt", "raw.bin"];
+  const at = { client: "dev-main", cwd };
+  // Larger than one batch of the host.
+  const large = (word: string) =>
+    Array.from({ length: 20_000 }, (_, line) => `line ${line} ${line % 2 ? word : ""}\n`).join("");
+  writeFileSync(join(cwd, "large.txt"), large("before"));
+  writeFileSync(join(cwd, "same.txt"), "same\n");
+  writeFileSync(join(cwd, "raw.bin"), Buffer.from([0, 1, 2]));
+  await server.p4(["add", ...names], at);
+  for (const name of names) await server.p4(["submit", "-d", name, name], at);
+  await server.p4(["edit", ...names], at);
+  writeFileSync(join(cwd, "large.txt"), large("after"));
+  writeFileSync(join(cwd, "raw.bin"), Buffer.from([0, 1, 3]));
+  // Stock p4 would start this program, and wait for whoever closes its window.
+  const native = openTestHost({ ...settings, env: { ...settings.env, P4DIFF: "false" } });
+  const stock = new CliTransport({ ...settings, executable: server.toolchain.p4 });
+  try {
+    const diff = async (transport: Transport, flags: string[]) => {
+      const { records, outputs } = await new P4(transport).run("diff", [...flags, ...names]);
+      const chunks = outputs.flatMap((output) => (output.kind === "text" ? [output.data] : []));
+      return {
+        files: records.map((file) => file.depotFile),
+        text: Buffer.concat(chunks).toString(),
+      };
+    };
+    for (const flags of [["-du"], ["-dc1"], ["-dw"], []]) {
+      const result = await diff(native, flags);
+      expect(result).toEqual(await diff(stock, flags));
+      expect(result.text).toContain("(... files differ ...)");
+      expect(result.text.length).toBeGreaterThan(400_000);
+    }
+    expect((await new P4(native).info()).userName).toBe("dev");
+  } finally {
+    await native.close();
+    await stock.close();
+    await server.p4(["revert", ...names], at);
+  }
+}, 30_000);

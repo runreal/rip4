@@ -5,6 +5,7 @@
 #include <clientmerge.h>
 #include <clientprog.h>
 #include <debug.h>
+#include <diff.h>
 
 #include <atomic>
 #include <chrono>
@@ -211,6 +212,44 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     }
     void Prompt(const StrPtr &msg, StrBuf &response, int secret, int, Error *e) override {
         Prompt(msg, response, secret, e);
+    }
+    // The defaults of these three print to stdout, where the session host sends
+    // its frames, and the first runs P4DIFF, which can wait for a user.
+    void Diff(FileSys *from, FileSys *to, int page, char *flags, Error *e) override {
+        Diff(from, to, nullptr, page, flags, e);
+    }
+    void Diff(FileSys *from, FileSys *to, FileSys *into, int, char *flags, Error *e) override {
+        std::unique_ptr<FileSys> own;
+        if (!into) {
+            own.reset(FileSys::CreateGlobalTemp(FST_BINARY));
+            into = own.get();
+        }
+        if (from->IsTextual() && to->IsTextual()) {
+            const DiffFlags style(flags ? flags : "");
+            ::Diff diff;
+            diff.SetInput(from, to, style, e);
+            if (!e->Test()) diff.SetOutput(into->Name(), e);
+            if (!e->Test()) diff.DiffWithFlags(style);
+            diff.CloseOutput(e);
+        } else if (from->Compare(to, e) && !e->Test()) {
+            static const char differ[] = "(... files differ ...)\n";
+            into->Open(FOM_WRITE, e);
+            if (!e->Test()) into->Write(differ, sizeof(differ) - 1, e);
+            into->Close(e);
+        }
+        if (!own || e->Test() || !(into->Stat() & FSF_EXISTS)) return;
+        std::vector<char> chunk(kBatch);
+        into->Open(FOM_READ, e);
+        while (!e->Test() && live()) {
+            const int size = into->Read(chunk.data(), (int)chunk.size(), e);
+            if (size <= 0) break;
+            OutputText(chunk.data(), size);
+        }
+        into->Close(e);
+    }
+    void ErrorPause(char *text, Error *) override { OutputError(text); }
+    void Help(const char *const *lines) override {
+        for (; *lines; lines++) OutputInfo('0', *lines);
     }
     void Edit(FileSys *, Error *e) override { refuse(e); }
     // Stock -a modes call ClientMerge::AutoResolve -- no interactive input.
