@@ -2,7 +2,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
-import { frameBudget } from "./timing.ts";
+import { timeBudget } from "@rip4/testkit";
 import {
   changeKey,
   ShellController,
@@ -387,12 +387,12 @@ describe("extreme scale P4 TUI performance", () => {
       `[extreme-scale] firstFrame=${firstFrameMs.toFixed(1)}ms | 20k-CL p95=${clP95.toFixed(2)}ms | filter p95=${percentile(filterTimes, 0.95).toFixed(2)}ms | 2k-files p95=${percentile(fileTimes, 0.95).toFixed(2)}ms | 2k-tree p95=${treeP95.toFixed(2)}ms | 50k-diff(hl) p95=${diffP95.toFixed(2)}ms | splitToggle=${splitToggleMs.toFixed(1)}ms | splitScroll(hl) p95=${splitP95.toFixed(2)}ms | 50k-search=${searchMs.toFixed(1)}ms`,
     );
 
-    // Performance budgets: every interactive frame within 16ms (60fps) locally (timing.ts for CI)
-    expect(clP95).toBeLessThan(frameBudget(16));
-    expect(treeP95).toBeLessThan(frameBudget(16));
-    expect(diffP95).toBeLessThan(frameBudget(16));
-    expect(splitP95).toBeLessThan(frameBudget(16));
-    expect(searchMs).toBeLessThan(200);
+    // Performance budgets: every interactive frame within 16ms (60fps) locally (see timeBudget for CI)
+    expect(clP95).toBeLessThan(timeBudget(16));
+    expect(treeP95).toBeLessThan(timeBudget(16));
+    expect(diffP95).toBeLessThan(timeBudget(16));
+    expect(splitP95).toBeLessThan(timeBudget(16));
+    expect(searchMs).toBeLessThan(timeBudget(200));
   });
 
   test("cycles through 60 changelists with distinct 8,000-line diffs and full screen updates", () => {
@@ -533,11 +533,10 @@ describe("extreme scale P4 TUI performance", () => {
       `[cl-cycle 60x8k-diff] coldUnified p50=${percentile(coldUnified, 0.5).toFixed(2)}ms p95=${percentile(coldUnified, 0.95).toFixed(2)}ms | hotUnified p95=${percentile(hotUnified, 0.95).toFixed(2)}ms | coldSplit p50=${percentile(coldSplit, 0.5).toFixed(2)}ms p95=${percentile(coldSplit, 0.95).toFixed(2)}ms | hotSplit p95=${percentile(hotSplit, 0.95).toFixed(2)}ms`,
     );
 
-    // Shared CI runners have higher frame-time jitter than local dev hardware (timing.ts).
-    expect(percentile(coldUnified, 0.95)).toBeLessThan(frameBudget(16));
-    expect(percentile(hotUnified, 0.95)).toBeLessThan(frameBudget(5));
-    expect(percentile(coldSplit, 0.95)).toBeLessThan(frameBudget(16));
-    expect(percentile(hotSplit, 0.95)).toBeLessThan(frameBudget(5));
+    expect(percentile(coldUnified, 0.95)).toBeLessThan(timeBudget(16));
+    expect(percentile(hotUnified, 0.95)).toBeLessThan(timeBudget(5));
+    expect(percentile(coldSplit, 0.95)).toBeLessThan(timeBudget(16));
+    expect(percentile(hotSplit, 0.95)).toBeLessThan(timeBudget(5));
   });
 
   test("Slice 19: semantic diff gracefully falls back on 50,000-line diff with <16ms p95 frame time", () => {
@@ -569,7 +568,7 @@ describe("extreme scale P4 TUI performance", () => {
     app.settle();
     const toggleMs = performance.now() - toggleStart;
     expect(app.screen().join("\n")).toContain("SEM:PLAIN");
-    expect(toggleMs).toBeLessThan(frameBudget(25));
+    expect(toggleMs).toBeLessThan(timeBudget(25));
 
     const scrubTimes: number[] = [];
     for (let i = 0; i < 40; i++) {
@@ -579,6 +578,6 @@ describe("extreme scale P4 TUI performance", () => {
       app.settle();
       scrubTimes.push(performance.now() - t);
     }
-    expect(percentile(scrubTimes, 0.95)).toBeLessThan(frameBudget(16));
+    expect(percentile(scrubTimes, 0.95)).toBeLessThan(timeBudget(16));
   });
 });

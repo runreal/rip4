@@ -5,6 +5,7 @@ import type { ShellDiff } from "@rip4/core";
 import { diffRows } from "../src/diff-rows.ts";
 import { drawSplitDiffRow, drawUnifiedDiffRow } from "../src/diff-view.ts";
 import { paletteFor } from "../src/theme.ts";
+import { timeBudget } from "@rip4/testkit";
 
 function makeLongLineDiff(rowCount: number, lineLen: number): ShellDiff {
   const chunk = "const x=foo(bar,baz,12345);";
@@ -164,7 +165,7 @@ describe("diff-view viewport clipping & performance (C1)", () => {
     const splitAvgMs = (performance.now() - sStart) / 10;
 
     // Previously ~416ms unified / ~789ms split; viewport clipping keeps each full 40-row frame well under 15ms.
-    expect(unifiedAvgMs).toBeLessThan(15);
-    expect(splitAvgMs).toBeLessThan(15);
+    expect(unifiedAvgMs).toBeLessThan(timeBudget(15));
+    expect(splitAvgMs).toBeLessThan(timeBudget(15));
   });
 });
