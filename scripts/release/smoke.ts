@@ -188,7 +188,7 @@ try {
     await rename(addon, join(folder, "hidden-addon"));
     const noAddon = check(["doctor"], stock);
     assert.equal(noAddon.status, 0, noAddon.output);
-    assert.match(noAddon.stdout, /Native: rip4 native load: .*ffi-rs\.node/);
+    assert.match(noAddon.stdout, /Native: rip4 native load: [^]*ffi-rs\.node/);
     assert.match(noAddon.stdout, /Transport: cli/);
     await rename(join(folder, "hidden-addon"), addon);
 
