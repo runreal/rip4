@@ -551,3 +551,16 @@ test("real loopback: refused connection and an untrusted certificate are told ap
     new SwarmClient({ baseUrl: address, user: "reviewer", ticket: () => ticket }).check(),
   ).rejects.toMatchObject({ kind: "network", code: "ECONNREFUSED" });
 });
+
+test("a list can ask for several states", async () => {
+  const seen: string[][] = [];
+  const swarm = client((url) => {
+    if (url.pathname.endsWith("/api/version")) return Response.json(version);
+    seen.push(url.searchParams.getAll("state[]"));
+    return Response.json({ reviews: [], lastSeen: null, totalCount: 0 });
+  });
+  await swarm.list({ state: ["needsReview", "approved"] });
+  await swarm.list({ state: "rejected" });
+  await swarm.list();
+  expect(seen).toEqual([["needsReview", "approved"], ["rejected"], []]);
+});
