@@ -9,6 +9,7 @@ import {
   OPENSSL_UNUSED_DIR,
   prepareNativeSources,
   REPO_ROOT,
+  windowsGenerator,
 } from "../packages/testkit/src/toolchain.ts";
 
 const platform = `${process.platform}-${process.arch}`;
@@ -25,6 +26,32 @@ function run(bin: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv) 
   if (proc.error) throw new Error(`Cannot launch ${bin}: ${proc.error.message}`);
   if (proc.status !== 0)
     throw new Error(`${bin} failed (status ${proc.status}, signal ${proc.signal})`);
+}
+
+function output(bin: string, args: string[]): string {
+  const proc = spawnSync(bin, args, { encoding: "utf8", windowsHide: true });
+  return proc.status === 0 ? proc.stdout.trim() : "";
+}
+
+function visualStudio(): string {
+  const vswhere = resolve(
+    process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)",
+    "Microsoft Visual Studio/Installer/vswhere.exe",
+  );
+  return windowsGenerator({
+    override: process.env.RIP4_CMAKE_GENERATOR,
+    active: process.env.VisualStudioVersion,
+    installed: output(vswhere, [
+      "-latest",
+      "-products",
+      "*",
+      "-requires",
+      "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+      "-property",
+      "installationVersion",
+    ]),
+    known: output("cmake", ["--help"]),
+  });
 }
 
 const target = targets[platform];
@@ -66,7 +93,11 @@ if (!existsSync(marker)) {
   // 2026-11-26: "Can't locate OpenSSL/fallback.pm" with Windows-style paths).
   const strawberry = "C:\\Strawberry\\perl\\bin\\perl.exe";
   const perl = process.env.RIP4_PERL ?? (windows && existsSync(strawberry) ? strawberry : "perl");
-  run(perl, [resolve(opensslSource, "Configure"), ...opensslOptions], ssl, env);
+  // Configure derives the source directory from this path and writes it into the
+  // makefile, where a backslash can escape what follows it.
+  const script = resolve(opensslSource, "Configure");
+  const configure = windows ? script.replaceAll("\\", "/") : script;
+  run(perl, [configure, ...opensslOptions], ssl, env);
   run(
     windows ? "nmake" : "make",
     windows ? ["/nologo", "build_libs"] : ["-s", "-j", parallel, "build_libs"],
@@ -78,12 +109,15 @@ if (!existsSync(marker)) {
 
 const native = resolve(REPO_ROOT, "packages/p4-native/native");
 const nativeBuild = resolve(build, "cmake");
-// A cache configured from another checkout path (a moved or copied repository) makes
-// cmake refuse to run; start that build directory over.
+const generator = windows ? visualStudio() : undefined;
+// A cache configured from another checkout path (a moved or copied repository) or
+// for another generator makes cmake refuse to run; start that build directory over.
 const cache = resolve(nativeBuild, "CMakeCache.txt");
 if (existsSync(cache)) {
-  const home = /^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m.exec(await readFile(cache, "utf8"))?.[1];
-  if (home !== undefined && resolve(home) !== native)
+  const text = await readFile(cache, "utf8");
+  const home = /^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m.exec(text)?.[1]?.trim();
+  const previous = /^CMAKE_GENERATOR:INTERNAL=(.*)$/m.exec(text)?.[1]?.trim();
+  if ((home !== undefined && resolve(home) !== native) || (generator && previous !== generator))
     await rm(nativeBuild, { recursive: true, force: true });
 }
 run(
@@ -93,7 +127,9 @@ run(
     native,
     "-B",
     nativeBuild,
-    ...(windows ? ["-G", "Visual Studio 17 2022", "-A", "x64"] : []),
+    ...(generator ? ["-G", generator] : []),
+    // Only the Visual Studio generators take a platform.
+    ...(generator?.startsWith("Visual Studio") ? ["-A", "x64"] : []),
     ...(process.platform === "darwin"
       ? [
           `-DCMAKE_OSX_ARCHITECTURES=${process.arch === "arm64" ? "arm64" : "x86_64"}`,

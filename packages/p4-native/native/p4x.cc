@@ -8,11 +8,24 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <process.h>
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 namespace {
 
@@ -34,19 +47,64 @@ class ExternalSSO final : public ClientSSO {
     }
 };
 
+// Where a running command's output and prompts go. Both are called on the thread
+// that runs the command only.
+class StreamingSink {
+  public:
+    virtual ~StreamingSink() = default;
+    // Returns false to stop the command.
+    virtual bool output(std::string &bytes) = 0;
+    // Returns the answer's length, or -1 to refuse.
+    virtual int prompt(int kind, const char *text, size_t length, int noEcho, char *answer, size_t capacity) = 0;
+};
+
+// p4x_run: the caller's callbacks.
+class CallbackSink final : public StreamingSink {
+  public:
+    CallbackSink(p4x_output output, p4x_prompt prompt) : send(output), ask(prompt) {}
+    bool output(std::string &bytes) override {
+        return send(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()) != 0;
+    }
+    int prompt(int kind, const char *text, size_t length, int noEcho, char *answer, size_t capacity) override {
+        return ask(kind, text, length, noEcho, answer, capacity);
+    }
+
+  private:
+    p4x_output send;
+    p4x_prompt ask;
+};
+
+// The compiler may not drop these writes, unlike a memset before a free.
+void wipe(char *data, size_t length) {
+    volatile char *at = data;
+    for (size_t i = 0; i < length; ++i) at[i] = 0;
+}
+
+// Reads a cancellation word (it may be NULL) that another thread may be setting.
+bool requested(const volatile int32_t *word) {
+    if (!word) return false;
+#if defined(_MSC_VER)
+    const int32_t value = *word; // MSVC does not tear or drop a volatile read
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return value != 0;
+#else
+    return __atomic_load_n(word, __ATOMIC_ACQUIRE) != 0;
+#endif
+}
+
 // Parallel sync and submit: P4API's own transfer threads (observed on
 // 2026.1/3141402, ThreadedTransfer in clientReceiveFiles) call this ClientUser
-// and its KeepAlive while the thread that called p4x_run waits in join(). The
-// output and prompt callbacks are Bun FFI callbacks bound to that waiting
-// thread, so calling them from a transfer thread deadlocks. Every entry point
-// therefore takes one lock, and only the owning thread flushes or prompts;
-// other threads buffer and read the shared cancel word.
+// and its KeepAlive while the thread that runs the command waits in join(). The
+// callbacks of p4x_run may be bound to that waiting thread, so calling them from
+// a transfer thread can deadlock. Every entry point therefore takes one lock,
+// and only the owning thread uses the sink; other threads buffer and read the
+// shared cancel word.
 class StreamingUser final : public ClientUser, public KeepAlive {
   public:
     StreamingUser(const char *input, size_t length, const volatile int32_t *cancel,
-                  p4x_output output, p4x_prompt prompt, bool enableProgress)
-        : form(input ? input : "", input ? length : 0), send(output), cancel(cancel),
-          ask(prompt), progressEnabled(enableProgress), last(Clock::now()),
+                  StreamingSink &sink, bool enableProgress)
+        : form(input ? input : "", input ? length : 0), sink(sink), cancel(cancel),
+          progressEnabled(enableProgress), last(Clock::now()),
           ownerThread(std::this_thread::get_id()) {
         SetSSOHandler(new ExternalSSO());
     }
@@ -70,11 +128,7 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     }
     bool live() {
         Guard hold(lock);
-        if (!stopped && cancel) {
-            const int32_t requested = *cancel;
-            std::atomic_thread_fence(std::memory_order_acquire);
-            if (requested) stopped = true;
-        }
+        if (!stopped && requested(cancel)) stopped = true;
         return !stopped;
     }
     bool oversized() {
@@ -92,7 +146,7 @@ class StreamingUser final : public ClientUser, public KeepAlive {
         first = false;
         last = Clock::now();
         if (!out.empty()) {
-            stopped = !send(reinterpret_cast<const uint8_t *>(out.data()), out.size());
+            stopped = !sink.output(out);
             out.clear();
         }
         return !stopped;
@@ -150,11 +204,10 @@ class StreamingUser final : public ClientUser, public KeepAlive {
         response.Clear();
         if (!owner()) return refuse(e);
         char answer[4096] = {};
-        const int n = flush() ? ask(P4X_PROMPT_TEXT, msg.Text(), msg.Length(), secret, answer, sizeof(answer)) : -1;
+        const int n = flush() ? sink.prompt(P4X_PROMPT_TEXT, msg.Text(), msg.Length(), secret, answer, sizeof(answer)) : -1;
         if (n >= 0 && (size_t)n < sizeof(answer)) response.Set(answer, (p4size_t)n);
         else refuse(e);
-        volatile char *wipe = answer;
-        for (size_t i = 0; i < sizeof(answer); ++i) wipe[i] = 0;
+        wipe(answer, sizeof(answer));
     }
     void Prompt(const StrPtr &msg, StrBuf &response, int secret, int, Error *e) override {
         Prompt(msg, response, secret, e);
@@ -190,7 +243,7 @@ class StreamingUser final : public ClientUser, public KeepAlive {
             request.append(name);
         }
         char answer[16] = {};
-        const int n = flush() ? ask(P4X_PROMPT_MERGE, request.data(), request.size(), 0, answer, sizeof(answer)) : -1;
+        const int n = flush() ? sink.prompt(P4X_PROMPT_MERGE, request.data(), request.size(), 0, answer, sizeof(answer)) : -1;
         if (n != 6 || std::memcmp(answer, "accept", 6) != 0 || !live()) return CMS_SKIP;
         if (!merge->IsAcceptable()) {
             e->Set(E_FAILED, "rip4: merge result still contains Perforce conflict markers");
@@ -219,9 +272,8 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     std::recursive_mutex lock;
     std::string out;
     std::string form;
-    p4x_output send;
+    StreamingSink &sink;
     const volatile int32_t *cancel;
-    p4x_prompt ask;
     bool progressEnabled;
     bool stopped = false;
     bool oversize = false;
@@ -358,11 +410,7 @@ class ConnectBreak final : public KeepAlive {
     explicit ConnectBreak(const volatile int32_t *cancel) : cancel(cancel), deadline(Clock::now() + kConnectTimeout) {}
     int PollMs() override { return 25; }
     int IsAlive() override {
-        if (!cancelled && cancel) {
-            const int32_t requested = *cancel;
-            std::atomic_thread_fence(std::memory_order_acquire);
-            if (requested) cancelled = true;
-        }
+        if (!cancelled && requested(cancel)) cancelled = true;
         if (!cancelled && Clock::now() >= deadline) expired = true;
         return !cancelled && !expired;
     }
@@ -376,11 +424,238 @@ class ConnectBreak final : public KeepAlive {
 
 std::once_flag tlsTimeout;
 
+// A cancellation word that the shim owns. The readers take the same plain 32-bit
+// word as p4x_run, whose word belongs to the caller.
+class CancelWord {
+  public:
+    void set() { value.store(1, std::memory_order_release); }
+    bool isSet() const { return value.load(std::memory_order_acquire) != 0; }
+    const volatile int32_t *word() const { return reinterpret_cast<const volatile int32_t *>(&value); }
+
+  private:
+    static_assert(sizeof(std::atomic<int32_t>) == sizeof(int32_t), "the cancel word must be a plain int32_t");
+    static_assert(std::atomic<int32_t>::is_always_lock_free, "the cancel word must be lock-free");
+    std::atomic<int32_t> value{0};
+};
+
+// std::thread with a stack like the threads P4API normally runs on: secondary
+// threads get 512 KiB on macOS and less on musl, against 8 MiB for a main thread.
+class NativeThread {
+  public:
+    NativeThread() = default;
+    NativeThread(const NativeThread &) = delete;
+    NativeThread &operator=(const NativeThread &) = delete;
+    ~NativeThread() { join(); }
+
+    template <typename Body> bool start(Body body) {
+        std::unique_ptr<Call> call(new CallOf<Body>(std::move(body)));
+#if defined(_WIN32)
+        handle = reinterpret_cast<HANDLE>(
+            _beginthreadex(nullptr, (unsigned)kStack, enter, call.get(), STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr));
+        running = handle != nullptr;
+#else
+        pthread_attr_t attributes;
+        if (pthread_attr_init(&attributes) != 0) return false;
+        running = pthread_attr_setstacksize(&attributes, kStack) == 0 &&
+                  pthread_create(&handle, &attributes, enter, call.get()) == 0;
+        pthread_attr_destroy(&attributes);
+#endif
+        if (running) call.release(); // the thread owns it now
+        return running;
+    }
+    void join() {
+        if (!running) return;
+        running = false;
+#if defined(_WIN32)
+        WaitForSingleObject(handle, INFINITE);
+        CloseHandle(handle);
+#else
+        pthread_join(handle, nullptr);
+#endif
+    }
+
+  private:
+    static constexpr size_t kStack = 8 * 1024 * 1024;
+    struct Call {
+        virtual ~Call() = default;
+        virtual void run() = 0;
+    };
+    template <typename Body> struct CallOf final : Call {
+        explicit CallOf(Body body) : body(std::move(body)) {}
+        void run() override { body(); }
+        Body body;
+    };
+#if defined(_WIN32)
+    static unsigned __stdcall enter(void *call) {
+        std::unique_ptr<Call>(static_cast<Call *>(call))->run();
+        return 0;
+    }
+    HANDLE handle = nullptr;
+#else
+    static void *enter(void *call) {
+        std::unique_ptr<Call>(static_cast<Call *>(call))->run();
+        return nullptr;
+    }
+    pthread_t handle{};
+#endif
+    bool running = false;
+};
+
+// p4x_exec_*: a bounded queue between the thread that runs the command (the
+// producer) and the one that polls (the consumer).
+class PullSink final : public StreamingSink {
+  public:
+    explicit PullSink(const CancelWord &cancel) : cancel(cancel) {}
+    ~PullSink() override { wipe(answer, sizeof(answer)); }
+
+    // Producer side.
+    bool output(std::string &bytes) override {
+        return push({P4X_EVENT_OUTPUT, 0, std::move(bytes)});
+    }
+    int prompt(int kind, const char *text, size_t length, int noEcho, char *into, size_t capacity) override {
+        const bool merge = kind == P4X_PROMPT_MERGE;
+        {
+            std::lock_guard<std::mutex> hold(lock);
+            answerState = Answer::Idle;
+            answerLimit = capacity < sizeof(answer) ? capacity : sizeof(answer);
+        }
+        if (!push({merge ? P4X_EVENT_MERGE : P4X_EVENT_PROMPT, noEcho ? 1u : 0u, std::string(text, length)})) return -1;
+        std::unique_lock<std::mutex> hold(lock);
+        produce.wait(hold, [&] { return answerState == Answer::Given || cancel.isSet(); });
+        const int given = answerState == Answer::Given && !cancel.isSet() ? answerLength : -1;
+        if (given > 0) std::memcpy(into, answer, (size_t)given);
+        wipe(answer, sizeof(answer));
+        answerState = Answer::Idle;
+        return given;
+    }
+    void finish(int code) {
+        std::lock_guard<std::mutex> hold(lock);
+        done = true;
+        status = code;
+        consume.notify_all();
+    }
+
+    // Consumer side.
+    int poll(uint32_t timeout, uint8_t *buffer, size_t capacity, uint8_t *meta) {
+        std::unique_lock<std::mutex> hold(lock);
+        consume.wait_for(hold, std::chrono::milliseconds(timeout), [&] { return done || !events.empty(); });
+        if (events.empty()) {
+            describe(meta, 0, done ? (uint32_t)status : 0);
+            return done ? P4X_EVENT_DONE : P4X_EVENT_NONE;
+        }
+        Event &event = events.front();
+        describe(meta, (uint32_t)event.bytes.size(), event.detail);
+        if (event.bytes.size() > capacity) return P4X_EVENT_BUFFER_TOO_SMALL;
+        if (!event.bytes.empty()) std::memcpy(buffer, event.bytes.data(), event.bytes.size());
+        const int kind = event.kind;
+        events.pop_front();
+        if (kind != P4X_EVENT_OUTPUT) answerState = Answer::Waiting;
+        produce.notify_all();
+        return kind;
+    }
+    int reply(const uint8_t *bytes, int32_t length) {
+        std::lock_guard<std::mutex> hold(lock);
+        if (answerState != Answer::Waiting) return -1;
+        if (length > 0 && (!bytes || (size_t)length >= answerLimit)) return -1;
+        if (length > 0) std::memcpy(answer, bytes, (size_t)length);
+        answerLength = length < 0 ? -1 : length;
+        answerState = Answer::Given;
+        produce.notify_all();
+        return 0;
+    }
+    // Call after the cancel word is set. Taking the lock closes the gap between a
+    // waiter's check of the word and its wait.
+    void cancelled() {
+        std::lock_guard<std::mutex> hold(lock);
+        events.clear();
+        produce.notify_all();
+    }
+
+  private:
+    struct Event {
+        int kind;
+        uint32_t detail;
+        std::string bytes;
+    };
+    enum class Answer { Idle, Waiting, Given };
+    static constexpr size_t kQueue = 2;
+
+    bool push(Event event) {
+        std::unique_lock<std::mutex> hold(lock);
+        produce.wait(hold, [&] { return events.size() < kQueue || cancel.isSet(); });
+        if (cancel.isSet()) return false;
+        events.push_back(std::move(event));
+        consume.notify_all();
+        return true;
+    }
+    static void describe(uint8_t *meta, uint32_t length, uint32_t detail) {
+        for (unsigned i = 0; i < 4; ++i) {
+            meta[i] = (uint8_t)(length >> (8 * i));
+            meta[4 + i] = (uint8_t)(detail >> (8 * i));
+        }
+    }
+
+    const CancelWord &cancel;
+    std::mutex lock;
+    std::condition_variable produce, consume;
+    std::deque<Event> events;
+    bool done = false;
+    int status = P4X_RUN_COMPLETE;
+    Answer answerState = Answer::Idle;
+    size_t answerLimit = 0;
+    int answerLength = -1;
+    char answer[4096] = {};
+};
+
 }  // namespace
 
 struct p4x_conn {
     ClientApi api;
+    bool busy = false; // an exec is unfinished; owner thread only
 };
+
+struct p4x_connecting {
+    std::string settings;
+    CancelWord cancel;
+    std::mutex lock;
+    std::condition_variable changed;
+    bool ready = false;
+    p4x_conn *conn = nullptr;
+    char error[512] = {};
+    NativeThread thread; // last: joined before the rest is destroyed
+};
+
+struct p4x_exec {
+    p4x_exec() : sink(cancel) {}
+    p4x_conn *conn = nullptr;
+    std::string command, args, input;
+    bool hasInput = false, progress = false;
+    int status = P4X_RUN_COMPLETE;
+    CancelWord cancel;
+    PullSink sink;
+    NativeThread thread; // last: joined before the rest is destroyed
+};
+
+static int runCommand(p4x_conn *conn, const char *command, const char *args, size_t args_len, const char *input,
+                      size_t input_len, const volatile int32_t *cancel, StreamingSink &sink, bool progress) {
+    std::vector<std::string> words;
+    for (size_t at = 0; at < args_len;) {
+        words.emplace_back(args + at);
+        at += words.back().size() + 1;
+    }
+    std::vector<char *> argv;
+    for (std::string &word : words) argv.push_back(word.data());
+    StreamingUser ui(input, input_len, cancel, sink, progress);
+    if (std::strcmp(command, "resolve") == 0) ui.enableManualMerge();
+    conn->api.SetBreak(&ui);
+    conn->api.SetArgv((int)argv.size(), argv.data());
+    conn->api.Run(command, &ui);
+    conn->api.SetBreak(nullptr);
+    if (ui.oversized()) return P4X_RUN_OVERSIZE;
+    if (ui.rejectedUrl()) return P4X_RUN_STOPPED;
+    if (!ui.flush()) return P4X_RUN_CANCELLED;
+    return conn->api.Dropped() ? P4X_RUN_DISCONNECTED : P4X_RUN_COMPLETE;
+}
 
 extern "C" {
 
@@ -433,32 +708,107 @@ p4x_conn *p4x_connect(const char *settings, size_t settings_len, const volatile 
     return conn;
 }
 
-void p4x_set_client(p4x_conn *conn, const char *client) { conn->api.SetClient(client); }
-void p4x_set_cwd(p4x_conn *conn, const char *cwd) { conn->api.SetCwd(cwd); }
+void p4x_set_client(p4x_conn *conn, const char *client) {
+    if (conn) conn->api.SetClient(client);
+}
+void p4x_set_cwd(p4x_conn *conn, const char *cwd) {
+    if (conn) conn->api.SetCwd(cwd);
+}
 
 int p4x_run(p4x_conn *conn, const char *command, const char *args, size_t args_len,
             const char *input, size_t input_len, const volatile int32_t *cancel,
             p4x_output output, p4x_prompt prompt, int progress) {
-    std::vector<std::string> words;
-    for (size_t at = 0; at < args_len;) {
-        words.emplace_back(args + at);
-        at += words.back().size() + 1;
-    }
-    std::vector<char *> argv;
-    for (std::string &word : words) argv.push_back(word.data());
-    StreamingUser ui(input, input_len, cancel, output, prompt, progress != 0);
-    if (std::strcmp(command, "resolve") == 0) ui.enableManualMerge();
-    conn->api.SetBreak(&ui);
-    conn->api.SetArgv((int)argv.size(), argv.data());
-    conn->api.Run(command, &ui);
-    conn->api.SetBreak(nullptr);
-    if (ui.oversized()) return P4X_RUN_OVERSIZE;
-    if (ui.rejectedUrl()) return P4X_RUN_STOPPED;
-    if (!ui.flush()) return P4X_RUN_CANCELLED;
-    return conn->api.Dropped() ? P4X_RUN_DISCONNECTED : P4X_RUN_COMPLETE;
+    CallbackSink sink(output, prompt);
+    return runCommand(conn, command, args, args_len, input, input_len, cancel, sink, progress != 0);
+}
+
+p4x_connecting *p4x_connect_start(const char *settings, size_t settings_len) {
+    if (!settings || !settings_len) return nullptr;
+    std::unique_ptr<p4x_connecting> made(new p4x_connecting());
+    p4x_connecting *self = made.get();
+    self->settings.assign(settings, settings_len);
+    const bool started = self->thread.start([self] {
+        p4x_conn *conn = p4x_connect(self->settings.data(), self->settings.size(), self->cancel.word(), self->error,
+                                     sizeof(self->error));
+        std::lock_guard<std::mutex> hold(self->lock);
+        self->conn = conn;
+        self->ready = true;
+        self->changed.notify_all();
+    });
+    return started ? made.release() : nullptr;
+}
+
+int p4x_connect_poll(p4x_connecting *self, uint32_t timeout_ms) {
+    if (!self) return P4X_CONNECT_INVALID;
+    std::unique_lock<std::mutex> hold(self->lock);
+    const bool ready =
+        self->changed.wait_for(hold, std::chrono::milliseconds(timeout_ms), [&] { return self->ready; });
+    return ready ? P4X_CONNECT_READY : P4X_CONNECT_PENDING;
+}
+
+void p4x_connect_cancel(p4x_connecting *self) {
+    if (self) self->cancel.set();
+}
+
+p4x_conn *p4x_connect_finish(p4x_connecting *self, char *err, size_t err_len) {
+    if (!self) return nullptr;
+    self->thread.join();
+    p4x_conn *conn = self->conn;
+    if (!conn) fail(err, err_len, self->error);
+    delete self;
+    return conn;
+}
+
+p4x_exec *p4x_exec_start(p4x_conn *conn, const char *command, const char *args, size_t args_len, const char *input,
+                         size_t input_len, int progress) {
+    if (!conn || conn->busy || !command) return nullptr;
+    std::unique_ptr<p4x_exec> made(new p4x_exec());
+    p4x_exec *self = made.get();
+    self->conn = conn;
+    self->command = command;
+    if (args && args_len) self->args.assign(args, args_len);
+    self->hasInput = input && input_len;
+    if (self->hasInput) self->input.assign(input, input_len);
+    self->progress = progress != 0;
+    // StreamingUser takes the thread that makes it as the command's owner.
+    const bool started = self->thread.start([self] {
+        self->status = runCommand(self->conn, self->command.c_str(), self->args.data(), self->args.size(),
+                                  self->hasInput ? self->input.data() : nullptr, self->input.size(),
+                                  self->cancel.word(), self->sink, self->progress);
+        self->sink.finish(self->status);
+    });
+    if (!started) return nullptr;
+    conn->busy = true;
+    return made.release();
+}
+
+int p4x_exec_poll(p4x_exec *self, uint32_t timeout_ms, uint8_t *buffer, size_t capacity, uint8_t *meta) {
+    return self && meta ? self->sink.poll(timeout_ms, buffer, buffer ? capacity : 0, meta) : P4X_EVENT_INVALID;
+}
+
+int p4x_exec_answer(p4x_exec *self, const uint8_t *answer, int32_t length) {
+    return self ? self->sink.reply(answer, length) : -1;
+}
+
+void p4x_exec_cancel(p4x_exec *self) {
+    if (!self) return;
+    self->cancel.set();
+    self->sink.cancelled();
+}
+
+int p4x_exec_finish(p4x_exec *self) {
+    if (!self) return P4X_EVENT_INVALID;
+    // After the command ended this changes nothing: its status is already set.
+    p4x_exec_cancel(self);
+    self->thread.join();
+    const int status = self->status;
+    self->conn->busy = false;
+    delete self;
+    return status;
 }
 
 int p4x_disconnect(p4x_conn *conn) {
+    if (!conn) return 0;
     Error error;
     conn->api.Final(&error);
     int failed = error.Test();

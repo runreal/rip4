@@ -35,6 +35,7 @@ scripts/docker/test.sh      # full suite in Docker
   `packages/p4/test/conformance.ts`.
 - Perforce logic belongs in `@rip4/p4`, `@rip4/review` and `@rip4/core`, not in
   front ends.
-- Library packages use only stable `node:` APIs; `node:ffi` stays in
-  `packages/p4-native/src/ffi-transport.ts`.
+- Library packages use only stable `node:` APIs and run compiled (`dist/`) on
+  Node 24 and Electron. `node:ffi` is for `packages/testkit/src/pty.ts` only;
+  `ffi-rs` stays in `packages/p4-native/src/ffi-transport.ts`.
 - The client identifies as `prog=rip4`.

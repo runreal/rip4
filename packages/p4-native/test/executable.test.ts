@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REPO_ROOT } from "@rip4/testkit";
-import { defaultLibraryPath, hostCommand } from "../src/executable.ts";
+import { defaultLibraryPath, hostCommand, siblingModule } from "../src/executable.ts";
 
 const source = resolve(import.meta.dirname, "../src/executable.ts");
 
@@ -29,4 +29,39 @@ test("executable.ts resolves the library under Node", () => {
   });
   expect(node.stderr).toBe("");
   expect(node.stdout.trim()).toBe(defaultLibraryPath());
+});
+
+test("compiled modules start compiled siblings", () => {
+  expect(siblingModule("host-main", "file:///x/dist/executable.js")).toBe("host-main.js");
+  expect(siblingModule("host-main", "file:///x/src/executable.ts")).toBe("host-main.ts");
+});
+
+test("RIP4_NODE and RIP4_LIBP4X_PATH replace the defaults", () => {
+  const library = defaultLibraryPath();
+  try {
+    process.env.RIP4_NODE = "/opt/node";
+    process.env.RIP4_LIBP4X_PATH = "/opt/libp4x.so";
+    expect(hostCommand()[0]).toBe("/opt/node");
+    expect(defaultLibraryPath()).toBe(resolve("/opt/libp4x.so"));
+  } finally {
+    delete process.env.RIP4_NODE;
+    delete process.env.RIP4_LIBP4X_PATH;
+  }
+  expect(defaultLibraryPath()).toBe(library);
+});
+
+test("a probe reports a library that cannot be loaded with status 3", () => {
+  const [bin, ...args] = hostCommand();
+  for (const [path, message] of [
+    [resolve(import.meta.dirname, "missing.so"), "libp4x not built at"],
+    [import.meta.filename, "rip4 native load: "],
+  ] as const) {
+    const probe = spawnSync(bin!, [...args, "--probe"], {
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { ...process.env, RIP4_LIBP4X_PATH: path },
+    });
+    expect(probe.stderr).toContain(message);
+    expect(probe.status).toBe(3);
+  }
 });

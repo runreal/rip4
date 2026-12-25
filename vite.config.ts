@@ -38,7 +38,7 @@ export default defineConfig({
                 {
                   group: ["node:ffi"],
                   message:
-                    "node:ffi is restricted to p4-native/ffi-transport.ts and testkit/pty.ts.",
+                    "node:ffi needs Node 26 and is restricted to testkit/pty.ts; p4-native uses ffi-rs.",
                 },
               ],
             },
@@ -46,7 +46,7 @@ export default defineConfig({
         },
       },
       {
-        files: ["packages/p4-native/src/ffi-transport.ts", "packages/testkit/src/pty.ts"],
+        files: ["packages/testkit/src/pty.ts"],
         rules: {
           "no-restricted-imports": [
             "error",
