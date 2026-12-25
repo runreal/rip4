@@ -619,7 +619,9 @@ export function transportConformance(name: string, factory: TransportFactory): v
       expect(right).not.toHaveProperty("left");
 
       const pair = await printPair(p4, `${app}#1`, `${app}#2`);
-      const stock = async (path: string) => (await server.p4(["print", "-q", path])).stdout;
+      // Stock p4 writes text with CRLF to a Windows console stream; the library keeps LF.
+      const stock = async (path: string) =>
+        (await server.p4(["print", "-q", path])).stdout.replaceAll("\r\n", "\n");
       expect(Buffer.from(pair.left!.content).toString()).toBe(await stock(`${app}#1`));
       expect(Buffer.from(pair.right!.content).toString()).toBe(await stock(`${app}#2`));
       expect(Object.keys(await printPair(p4, "//depot/none/a", app))).toEqual(["right"]);
