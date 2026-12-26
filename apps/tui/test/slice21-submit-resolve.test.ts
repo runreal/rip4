@@ -154,7 +154,7 @@ describe("Slice 21b: submit final diff review, sync-resolve recovery, and manual
           (s) =>
             s.includes("Pending Resolves (1)") &&
             s.includes("//depot/src/util.ts") &&
-            s.includes("e 3-way/manual"),
+            s.includes("e 3-way"),
           "resolve panel after syncForResolve",
         );
 

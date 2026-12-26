@@ -35,6 +35,7 @@ import {
   drawMatches,
   drawMeter,
   fill,
+  Form,
   Input,
   Listbox,
   matchesShortcut,
@@ -44,6 +45,7 @@ import {
   truncate,
   widthOf,
   wrap,
+  type FormField,
   type Frame,
   type Key,
   type Rect,
@@ -73,6 +75,7 @@ import {
 import { drawFileHeaderBar, drawSplitDiffRow, drawUnifiedDiffRow } from "./diff-view.ts";
 import { FastList, paintRow } from "./fast-list.ts";
 import { buildFileTree, filterVisibleFiles, type FileTreeModel } from "./file-tree.ts";
+import { createPromptHistory } from "./input-history.ts";
 import { matchesCommand } from "./keymap.ts";
 import {
   applyBackdropScrim,
@@ -80,10 +83,12 @@ import {
   drawModalBackdrop,
   drawPill,
   drawRightAligned,
+  enableOutsideDismiss,
   onSurface,
   wrapTopLayerKeys,
   type KeyHintItem,
 } from "./modal-chrome.ts";
+import { clampSidebarWidth, defaultSidebarWidth, SplitDivider } from "./pane-resize.ts";
 import { detectSyntaxLang } from "./syntax.ts";
 import { createAiReviewPanel, type AskLaunchContext } from "./panels/ai-review.ts";
 import { createChangelistsPanel } from "./panels/changelists.ts";
@@ -167,6 +172,44 @@ export function createProtoView(options: ProtoOptions) {
       }
     | undefined;
   let pendingJump: { side?: "old" | "new"; line: number } | undefined;
+  /** User-resized left sidebar width (undefined = automatic proportional width). */
+  let sidebarWidthOverride: number | undefined;
+  let sidebarWidthTouched = false;
+  /** Width state before the drag in progress, restored when Escape cancels it. */
+  let sidebarDragOrigin: { override: number | undefined; touched: boolean } | undefined;
+  let lastBodyColumns = 120;
+
+  function effectiveSidebarWidth(
+    totalColumns: number,
+    snapshot: ShellSnapshot,
+  ): {
+    width: number;
+    min: number;
+    max: number;
+    custom: boolean;
+  } {
+    const preferred = sidebarWidthTouched ? sidebarWidthOverride : snapshot.sidebarColumns;
+    if (preferred !== undefined) {
+      const clamped = clampSidebarWidth(preferred, totalColumns);
+      return { ...clamped, custom: true };
+    }
+    const clamped = clampSidebarWidth(defaultSidebarWidth(totalColumns), totalColumns);
+    return { ...clamped, custom: false };
+  }
+
+  function applySidebarWidth(next: number | undefined, commit: boolean): void {
+    if (commit) sidebarDragOrigin = undefined;
+    else sidebarDragOrigin ??= { override: sidebarWidthOverride, touched: sidebarWidthTouched };
+    sidebarWidthTouched = true;
+    if (next === undefined) {
+      sidebarWidthOverride = undefined;
+      if (commit) shell.setSidebarColumns?.(undefined);
+      return;
+    }
+    const clamped = clampSidebarWidth(next, lastBodyColumns).width;
+    sidebarWidthOverride = clamped;
+    if (commit) shell.setSidebarColumns?.(clamped);
+  }
 
   const notesPanel = createNotesAndRevisionsPanel(
     shell,
@@ -567,6 +610,28 @@ export function createProtoView(options: ProtoOptions) {
   let mouseCapture = true;
   let query = "";
   let searching = false;
+  const diffSearchHistory = createPromptHistory({
+    read: () => query,
+    write: (value) => {
+      query = value;
+    },
+  });
+  const changeFilterHistory = createPromptHistory({
+    read: () => changeFilterQuery,
+    write: (value) => {
+      changeFilterQuery = value;
+      changeFilteredIndex = 0;
+    },
+  });
+  const historyFilterHistory = createPromptHistory({
+    read: () => history?.filter ?? "",
+    write: (value) => {
+      if (!history) return;
+      history.filter = value;
+      history.index = 0;
+      history.rangeAnchor = undefined;
+    },
+  });
 
   let history:
     | {
@@ -631,6 +696,12 @@ export function createProtoView(options: ProtoOptions) {
 
   const browsing = (state: ConnectionState | undefined) =>
     connectionsOpen || (state && (!state.session || state.session.status === "signed-out"));
+
+  /** The Connections page was opened over a live session, so there is a main view to go back to. */
+  const canLeaveConnections = () => {
+    const status = connection?.getSnapshot()?.session?.status;
+    return connectionsOpen && !!status && status !== "signed-out";
+  };
 
   function getQueueIndex(queue: ShellSnapshot["queue"]): QueueIndexCache {
     let cached = queueCache.get(queue);
@@ -1141,6 +1212,8 @@ export function createProtoView(options: ProtoOptions) {
           profileHighlight = id;
         },
         activation: "manual",
+        // Letters are this page's shortcuts; matching names would take them first.
+        typeahead: false,
         onValueChange: (id) =>
           run(
             profiles!.open(id).then((session) => {
@@ -1171,7 +1244,12 @@ export function createProtoView(options: ProtoOptions) {
       drawDiff(frame, rect, snapshot, palette);
       return;
     }
-    const leftWidth = Math.min(58, Math.max(32, Math.floor(rect.columns * 0.42)));
+    lastBodyColumns = rect.columns;
+    const {
+      width: leftWidth,
+      min: minLeft,
+      max: maxLeft,
+    } = effectiveSidebarWidth(rect.columns, snapshot);
     const gap = rect.columns >= 84 ? 1 : 0;
     const [left, right] = split(rect, "columns", [leftWidth, -1], gap);
     const workspaceRows = Math.min(
@@ -1182,6 +1260,39 @@ export function createProtoView(options: ProtoOptions) {
     drawWorkspaces(frame, spaces!, snapshot, palette);
     drawChanges(frame, changes!, snapshot, palette);
     drawFiles(frame, files!, snapshot, palette);
+    if (gap === 1 && left) {
+      const dividerRect: Rect = {
+        x: left.x + left.columns,
+        y: rect.y,
+        columns: 1,
+        rows: rect.rows,
+      };
+      SplitDivider.Root(
+        frame,
+        {
+          id: "main-sidebar-divider",
+          label: "Sidebar resize divider",
+          paneRect: left,
+          bounds: rect,
+          minColumns: minLeft,
+          maxColumns: maxLeft,
+          onResize: (cols) => applySidebarWidth(cols, false),
+          onCommit: (cols) => {
+            applySidebarWidth(cols, true);
+            setToast(`Sidebar width: ${cols} cols`, false);
+          },
+          onCancel: () => {
+            if (!sidebarDragOrigin) return;
+            sidebarWidthOverride = sidebarDragOrigin.override;
+            sidebarWidthTouched = sidebarDragOrigin.touched;
+            sidebarDragOrigin = undefined;
+          },
+          hoverStyle: onSurface(palette.bg, palette.borderFocused),
+          activeStyle: onSurface(palette.bg, palette.primary),
+        },
+        (divider) => SplitDivider.Handle(divider, dividerRect),
+      );
+    }
     drawDiff(frame, right!, snapshot, palette);
   }
 
@@ -1324,7 +1435,9 @@ export function createProtoView(options: ProtoOptions) {
             changeFilterQuery = v;
             changeFilteredIndex = 0;
           },
+          onKey: (key) => changeFilterHistory.keys(key),
           onSubmit: () => {
+            changeFilterHistory.record(changeFilterQuery);
             filteringChanges = false;
             const target = frame.focusables.find((p) => p.id.startsWith("changes/"));
             if (target) frame.focused = target.id;
@@ -2134,9 +2247,11 @@ export function createProtoView(options: ProtoOptions) {
 
     const specialBanner = snapshot.warning
       ? printable(snapshot.warning)
-      : visualInfo ||
-        searchInfo ||
-        (filteringChanges ? "Type to filter CLs · Enter select · Esc clear filter" : "");
+      : managing
+        ? ""
+        : visualInfo ||
+          searchInfo ||
+          (filteringChanges ? "Type to filter CLs · Enter select · Esc clear filter" : "");
 
     if (specialBanner) {
       const style = snapshot.warning
@@ -2159,6 +2274,7 @@ export function createProtoView(options: ProtoOptions) {
       const hints: readonly KeyHintItem[] = managing
         ? [
             { key: "↵", label: "connect" },
+            ...(canLeaveConnections() ? [{ key: "Esc", label: "back" }] : []),
             { key: "a", label: "add" },
             { key: "e", label: "edit" },
             { key: "d", label: "remove" },
@@ -2276,6 +2392,18 @@ export function createProtoView(options: ProtoOptions) {
 
   function drawProfileEditor(frame: Frame, draft: NonNullable<typeof editor>, palette: Palette) {
     const columns = Math.min(frame.rect.columns, 68);
+    const profileFormFields: readonly FormField[] = [
+      { name: "name", label: profileFields.name, required: true, placeholder: "e.g. Studio Main" },
+      {
+        name: "port",
+        label: profileFields.port,
+        required: true,
+        placeholder: "ssl:perforce.example.com:1666",
+      },
+      { name: "user", label: profileFields.user, required: true, placeholder: "username" },
+      { name: "client", label: profileFields.client, placeholder: "leave blank to pick later" },
+      { name: "charset", label: profileFields.charset, placeholder: "utf8" },
+    ];
     Dialog.Root(
       frame,
       {
@@ -2290,63 +2418,85 @@ export function createProtoView(options: ProtoOptions) {
       (root) =>
         Dialog.Content(
           root,
-          center(frame.rect, columns, Math.min(17, frame.rect.rows)),
+          center(frame.rect, columns, Math.min(20, frame.rect.rows)),
           ({ rect }) => {
             if (rect.rows < 13 || rect.columns < 20) {
               text(frame, rect.x, rect.y, "Resize terminal or press Esc", palette.error, rect);
               return;
             }
-            for (const [index, key] of (
-              Object.keys(profileFields) as (keyof typeof profileFields)[]
-            ).entries()) {
-              const y = rect.y + index * 2;
-              text(frame, rect.x + 1, y, profileFields[key], palette.muted, rect);
-              Input.Root(
-                frame,
-                {
-                  id: `profile-${key}`,
-                  label: profileFields[key],
-                  value: draft.values[key] ?? "",
-                  onValueChange: (value) => {
-                    if (!draft.saving) draft.values[key] = value;
-                  },
-                  onSubmit: () => {
-                    if (draft.saving) return;
-                    draft.saving = true;
-                    void profiles!
-                      .save(draft.values, draft.id)
-                      .then(
-                        (saved) => {
-                          profileHighlight = saved.id;
-                          editor = undefined;
-                        },
-                        (error: unknown) => {
-                          draft.error = error instanceof Error ? error.message : String(error);
-                          draft.saving = false;
-                        },
-                      )
-                      .finally(() => frame.redraw());
-                  },
+            const formHeight = Math.max(10, rect.rows - (draft.error ? 3 : 2));
+            Form.Root(
+              frame,
+              {
+                id: "profile-form",
+                label: "Connection profile",
+                disabled: draft.saving,
+                fields: profileFormFields,
+                values: {
+                  name: draft.values.name ?? "",
+                  port: draft.values.port ?? "",
+                  user: draft.values.user ?? "",
+                  client: draft.values.client ?? "",
+                  charset: draft.values.charset ?? "",
                 },
-                (input) =>
-                  Input.Field(input, {
-                    x: rect.x + 1,
-                    y: y + 1,
-                    columns: rect.columns - 2,
-                    rows: 1,
-                  }),
-              );
-            }
+                onValuesChange: (values) => {
+                  if (draft.saving) return;
+                  draft.values = {
+                    name: values.name ?? "",
+                    port: values.port ?? "",
+                    user: values.user ?? "",
+                    ...(values.client ? { client: values.client } : {}),
+                    ...(values.charset ? { charset: values.charset } : {}),
+                  };
+                },
+                onSubmit: () => {
+                  if (draft.saving) return;
+                  draft.saving = true;
+                  delete draft.error;
+                  void profiles!
+                    .save(draft.values, draft.id)
+                    .then(
+                      (saved) => {
+                        profileHighlight = saved.id;
+                        editor = undefined;
+                      },
+                      (error: unknown) => {
+                        draft.error = error instanceof Error ? error.message : String(error);
+                        draft.saving = false;
+                      },
+                    )
+                    .finally(() => frame.redraw());
+                },
+                onCancel: () => {
+                  if (!draft.saving) editor = undefined;
+                },
+              },
+              (form) =>
+                Form.Content(form, {
+                  x: rect.x + 1,
+                  y: rect.y,
+                  columns: rect.columns - 2,
+                  rows: formHeight,
+                }),
+            );
+            const footerY = rect.y + rect.rows - (draft.error ? 2 : 1);
             text(
               frame,
               rect.x + 1,
-              rect.y + 10,
+              footerY,
               draft.saving ? "Saving…" : "Tab next field · Enter save · Esc cancel",
               palette.muted,
               rect,
             );
             if (draft.error)
-              text(frame, rect.x + 1, rect.y + 11, printable(draft.error), palette.error, rect);
+              text(
+                frame,
+                rect.x + 1,
+                rect.y + rect.rows - 1,
+                truncate(printable(draft.error), Math.max(1, rect.columns - 2)),
+                palette.error,
+                rect,
+              );
           },
         ),
     );
@@ -2538,7 +2688,9 @@ export function createProtoView(options: ProtoOptions) {
               onValueChange: (value) => {
                 query = value;
               },
+              onKey: (key) => diffSearchHistory.keys(key),
               onSubmit: (value) => {
+                diffSearchHistory.record(value);
                 needle = value.trim();
                 diffForMatch = undefined;
                 searchMatches = [];
@@ -2570,6 +2722,7 @@ export function createProtoView(options: ProtoOptions) {
               { x: innerX, y: rect.y + rect.rows - 1, columns: innerW, rows: 1 },
               [
                 { key: "↵", label: "find" },
+                { key: "↑/↓", label: "history" },
                 { key: "F6", label: "next match" },
                 { key: "Esc", label: "close" },
               ],
@@ -2579,6 +2732,11 @@ export function createProtoView(options: ProtoOptions) {
           }
         }),
     );
+    enableOutsideDismiss(frame, {
+      onClose: () => {
+        searching = false;
+      },
+    });
   }
 
   function openHistory(frame: Frame, filters: HistoryFilter = {}) {
@@ -2693,7 +2851,9 @@ export function createProtoView(options: ProtoOptions) {
                     request.index = 0;
                     request.rangeAnchor = undefined;
                   },
+                  onKey: (key) => historyFilterHistory.keys(key),
                   onSubmit: () => {
+                    historyFilterHistory.record(request.filter);
                     request.filtering = false;
                     const target = frame.focusables.find((p) =>
                       p.id.startsWith("submitted-changes/"),
@@ -2851,6 +3011,13 @@ export function createProtoView(options: ProtoOptions) {
         }),
     );
 
+    enableOutsideDismiss(frame, {
+      dismissible: !request.filtering && !hasRange && !filterNeedle,
+      onClose: () => {
+        request.abort.abort();
+        history = undefined;
+      },
+    });
     wrapTopLayerKeys(frame, (key, trap) => {
       if (request.filtering) {
         if (key.name === "escape") {
@@ -3650,7 +3817,53 @@ export function createProtoView(options: ProtoOptions) {
       });
     }
 
-    // Runtime mouse mode toggle (tui@0.4.0 frame.mouse)
+    // Sidebar pane resize commands (createResize + capturePointer)
+    const curSidebar = effectiveSidebarWidth(lastBodyColumns, snapshot);
+    items.push(
+      {
+        id: "layout:widen-sidebar",
+        title: "Widen sidebar pane (+4 cols)",
+        category: "View",
+        keys: ["alt+right"],
+        keywords: "resize split divider sidebar width layout drag",
+        description: "Widen the left sidebar pane (or drag the divider between sidebar and diff)",
+        badge: `${curSidebar.width}c`,
+        act: () => {
+          const next = clampSidebarWidth(curSidebar.width + 4, lastBodyColumns).width;
+          applySidebarWidth(next, true);
+          setToast(`Sidebar width: ${next} cols`, false);
+        },
+      },
+      {
+        id: "layout:narrow-sidebar",
+        title: "Narrow sidebar pane (-4 cols)",
+        category: "View",
+        keys: ["alt+left"],
+        keywords: "resize split divider sidebar width layout drag",
+        description: "Narrow the left sidebar pane to give more room to the diff view",
+        badge: `${curSidebar.width}c`,
+        act: () => {
+          const next = clampSidebarWidth(curSidebar.width - 4, lastBodyColumns).width;
+          applySidebarWidth(next, true);
+          setToast(`Sidebar width: ${next} cols`, false);
+        },
+      },
+      {
+        id: "layout:reset-sidebar",
+        title: "Reset sidebar width to automatic",
+        category: "View",
+        keys: ["alt+0"],
+        keywords: "resize split divider sidebar width reset default",
+        description: "Restore automatic proportional sidebar width",
+        ...(curSidebar.custom ? { badge: "CUSTOM", badgeTone: "primary" as const } : {}),
+        act: () => {
+          applySidebarWidth(undefined, true);
+          setToast("Sidebar width: auto", false);
+        },
+      },
+    );
+
+    // Runtime mouse mode toggle (tui frame.mouse)
     items.push({
       id: "app:toggle-mouse",
       title: mouseCapture
@@ -3659,7 +3872,8 @@ export function createProtoView(options: ProtoOptions) {
       category: "App",
       keys: [],
       keywords: "mouse select copy drag wheel scroll native terminal",
-      description: "Toggle tui@0.4.0 mouse capture: clicks/wheel vs native terminal drag-to-select",
+      description:
+        "Toggle mouse capture: clicks/wheel/drag-resize vs native terminal drag-to-select",
       badge: mouseCapture ? "CLICKS" : "NATIVE",
       badgeTone: mouseCapture ? "primary" : "warning",
       act: () => {
@@ -3704,6 +3918,12 @@ export function createProtoView(options: ProtoOptions) {
         section: "Navigation",
         keys: ["1", "2", "3", "4"],
         title: "Jump directly to Workspaces / Changes / Files / Diff",
+        active: true,
+      },
+      {
+        section: "Navigation",
+        keys: ["alt+left", "alt+right", "alt+0"],
+        title: "Resize or reset sidebar pane width (or drag divider)",
         active: true,
       },
       { section: "Navigation", keys: ["z"], title: "Zoom Diff pane full-width", active: true },
@@ -3946,6 +4166,30 @@ export function createProtoView(options: ProtoOptions) {
       return false;
     }
 
+    if (!anyModalOpen() && !managing && !diffZoom && !searching) {
+      if (matchesShortcut(key, "alt+right") || matchesShortcut(key, "alt+shift+right")) {
+        const delta = key.shift ? 8 : 4;
+        const cur = effectiveSidebarWidth(lastBodyColumns, shell.getSnapshot());
+        const next = clampSidebarWidth(cur.width + delta, lastBodyColumns).width;
+        applySidebarWidth(next, true);
+        setToast(`Sidebar width: ${next} cols`, false);
+        return true;
+      }
+      if (matchesShortcut(key, "alt+left") || matchesShortcut(key, "alt+shift+left")) {
+        const delta = key.shift ? 8 : 4;
+        const cur = effectiveSidebarWidth(lastBodyColumns, shell.getSnapshot());
+        const next = clampSidebarWidth(cur.width - delta, lastBodyColumns).width;
+        applySidebarWidth(next, true);
+        setToast(`Sidebar width: ${next} cols`, false);
+        return true;
+      }
+      if (matchesShortcut(key, "alt+0")) {
+        applySidebarWidth(undefined, true);
+        setToast("Sidebar width: auto", false);
+        return true;
+      }
+    }
+
     // Clear active visual line selection in Diff with Escape
     if (
       !anyModalOpen() &&
@@ -4007,6 +4251,11 @@ export function createProtoView(options: ProtoOptions) {
 
     if (profiles && state?.connecting && key.name === "escape") {
       profiles.cancel();
+      return true;
+    }
+
+    if (canLeaveConnections() && !anyModalOpen() && key.name === "escape") {
+      connectionsOpen = false;
       return true;
     }
 

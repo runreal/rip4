@@ -6,15 +6,51 @@ import {
   type SyncForm,
   type SyncPlan,
 } from "@rip4/core";
-import { center, Dialog, Input, matchesShortcut, ScrollArea, text, wrap, type Frame } from "tui";
+import {
+  center,
+  Dialog,
+  Form,
+  matchesShortcut,
+  ScrollArea,
+  text,
+  wrap,
+  type FormField,
+  type Frame,
+} from "tui";
 import { printable } from "./diff-rows.ts";
-import { wrapTopLayerKeys } from "./modal-chrome.ts";
+import { enableOutsideDismiss, wrapTopLayerKeys } from "./modal-chrome.ts";
 
-const fields = {
-  folder: "Folder (empty for whole workspace)",
-  revision: "Submitted changelist (empty for head)",
-  mode: "Mode (normal, force, metadata)",
-} as const;
+const SYNC_MODES = new Set(["normal", "force", "metadata"]);
+
+const SYNC_FIELDS: readonly FormField[] = [
+  {
+    name: "folder",
+    label: "Folder (empty for whole workspace)",
+    placeholder: "//depot/path/... or local folder",
+  },
+  {
+    name: "revision",
+    label: "Submitted changelist (empty for head)",
+    placeholder: "e.g. 1234",
+    validate: (value) => {
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      return /^\d+$/.test(trimmed) && Number(trimmed) > 0
+        ? null
+        : "Enter a positive changelist number";
+    },
+  },
+  {
+    name: "mode",
+    label: "Mode (normal, force, metadata)",
+    placeholder: "normal",
+    validate: (value) => {
+      const trimmed = value.trim();
+      if (!trimmed || SYNC_MODES.has(trimmed)) return null;
+      return "Use normal, force, or metadata";
+    },
+  },
+];
 
 export function createSyncView(shell: ShellController) {
   let form: SyncForm | undefined;
@@ -162,30 +198,44 @@ export function createSyncView(shell: ShellController) {
               text(frame, rect.x, rect.y, label, frame.theme.muted, rect);
               return;
             }
-            for (const [index, field] of (
-              Object.keys(fields) as (keyof typeof fields)[]
-            ).entries()) {
-              const y = rect.y + index * 2;
-              text(frame, rect.x, y, fields[field], frame.theme.muted, rect);
-              Input.Root(
-                frame,
-                {
-                  id: `sync-${field}`,
-                  label: fields[field],
-                  value: form?.[field] ?? "",
-                  onValueChange: (value) => {
-                    if (form) form = { ...form, [field]: value };
-                  },
-                  onSubmit: () => void load(frame),
+            const formRows = Math.min(12, Math.max(6, rect.rows - 2));
+            Form.Root(
+              frame,
+              {
+                id: "sync-form",
+                label: "Sync options",
+                fields: SYNC_FIELDS,
+                values: {
+                  folder: form?.folder ?? "",
+                  revision: form?.revision ?? "",
+                  mode: form?.mode ?? "normal",
                 },
-                (input) => Input.Field(input, { ...rect, y: y + 1, rows: 1 }),
-              );
+                onValuesChange: (values) => {
+                  form = {
+                    folder: values.folder ?? "",
+                    revision: values.revision ?? "",
+                    mode: values.mode ?? "",
+                  };
+                },
+                onSubmit: () => void load(frame),
+                onCancel: () => close(),
+              },
+              (root) =>
+                Form.Content(root, {
+                  x: rect.x,
+                  y: rect.y,
+                  columns: rect.columns,
+                  rows: formRows,
+                }),
+            );
+            const msgY = rect.y + Math.min(rect.rows - 2, 10);
+            if (message && msgY < rect.y + rect.rows - 1) {
+              wrap(printable(message), rect.columns)
+                .slice(0, Math.max(1, rect.y + rect.rows - 1 - msgY))
+                .forEach((line, index) => {
+                  text(frame, rect.x, msgY + index, line, frame.theme.muted, rect);
+                });
             }
-            wrap(printable(message), rect.columns)
-              .slice(0, rect.rows - 7)
-              .forEach((line, index) => {
-                text(frame, rect.x, rect.y + 6 + index, line, frame.theme.muted, rect);
-              });
             text(
               frame,
               rect.x,
@@ -197,6 +247,10 @@ export function createSyncView(shell: ShellController) {
           },
         ),
     );
+    enableOutsideDismiss(frame, {
+      dismissible: operation === undefined && !plan,
+      onClose: close,
+    });
     wrapTopLayerKeys(frame, (key, trap) => {
       if (plan && matchesShortcut(key, "n")) {
         close();

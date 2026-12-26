@@ -137,7 +137,12 @@ Transport: ${transport}`);
     manager.start().catch((cause) => manager.report(cause));
     let exitCode = 0;
     while (!quitting) {
-      activeApp = runApp({ view, keys, mouse: { motion: false } });
+      activeApp = runApp({
+        view,
+        keys,
+        mouse: { motion: false },
+        onFocusChange: (focused) => void manager.shell.setFocused(focused),
+      });
       exitCode = await activeApp.done();
       if (pendingExternal) {
         const task = pendingExternal;

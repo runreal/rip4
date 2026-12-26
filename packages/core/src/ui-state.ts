@@ -34,13 +34,24 @@ export interface UiState {
    */
   readonly themeChosen: boolean;
   readonly workspaces: readonly WorkspaceHistory[];
+  /** Optional persisted sidebar width in terminal columns (set by user resize). */
+  readonly sidebarColumns?: number;
 }
 
 function parse(data: Record<string, unknown>): UiState {
   const theme: Theme = isTheme(data.theme) ? data.theme : "dark";
+  const rawSidebar = data.sidebarColumns;
+  const sidebarColumns =
+    typeof rawSidebar === "number" &&
+    Number.isInteger(rawSidebar) &&
+    rawSidebar >= 16 &&
+    rawSidebar <= 160
+      ? rawSidebar
+      : undefined;
   return {
     theme,
     themeChosen: data.themeChosen === true || theme !== "dark",
+    ...(sidebarColumns !== undefined ? { sidebarColumns } : {}),
     workspaces: (Array.isArray(data.workspaces) ? data.workspaces : [])
       .filter(
         (item): item is { key: string; recent: string[] } =>
@@ -99,5 +110,11 @@ export class UiStateStore {
   }
   async theme(theme: Theme): Promise<void> {
     await this.store.transform((state) => ({ ...state, theme, themeChosen: true }));
+  }
+  async sidebarColumns(columns: number | undefined): Promise<void> {
+    await this.store.transform((state) => {
+      const { sidebarColumns: _drop, ...rest } = state;
+      return columns === undefined ? rest : { ...rest, sidebarColumns: Math.round(columns) };
+    });
   }
 }
