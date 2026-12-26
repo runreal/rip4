@@ -29,6 +29,7 @@ import {
   matchesShortcut,
   split,
   text,
+  widthOf,
   truncate,
   wrap,
   type Frame,
@@ -454,6 +455,16 @@ export function createSubmitPanel(
     }
   }
 
+  /** Joins key hints, leaving out the `optional` ones in order until the rest fit. */
+  function fitHints(hints: readonly string[], optional: readonly string[], columns: number) {
+    let shown = hints.filter(Boolean);
+    for (const hint of optional) {
+      if (widthOf(shown.join(" · ")) <= columns) break;
+      shown = shown.filter((item) => item !== hint);
+    }
+    return shown.join(" · ");
+  }
+
   function draw(frame: Frame, palette: Palette) {
     if (!openState) return;
     const cols = Math.min(frame.rect.columns - 2, 110);
@@ -616,12 +627,15 @@ export function createSubmitPanel(
                   ? "Accept YOURS discards incoming depot changes on:"
                   : "Accept THEIRS discards your local workspace edits on:";
               text(frame, main!.x + 1, main!.y + 1, warn, palette.warning, main);
+              const paths = new Map(
+                resolvePlan?.entries.map(({ file }) => [file.key, file.path] as const),
+              );
               confirmResolve.keys.slice(0, 12).forEach((k, idx) => {
                 text(
                   frame,
                   main!.x + 2,
                   main!.y + 3 + idx,
-                  `• ${printable(k)}`,
+                  `• ${printable(paths.get(k) ?? k)}`,
                   palette.text,
                   main,
                 );
@@ -894,20 +908,22 @@ export function createSubmitPanel(
                   (list) => FastList.Content(list, box),
                 );
               }
-              const resolveHint = [
-                "Space toggle",
-                "Shift+↑↓ range",
-                "a safe",
-                "m merge",
-                "y yours",
-                "t theirs",
-                ctx()?.service.canManualMerge ? "e 3-way/manual" : "",
-                lastOutcome ? "b result" : "",
-                "r refresh",
-                "Esc close",
-              ]
-                .filter(Boolean)
-                .join(" · ");
+              const resolveHint = fitHints(
+                [
+                  "Space toggle",
+                  "Shift+↑↓ range",
+                  "a safe",
+                  "m merge",
+                  "y yours",
+                  "t theirs",
+                  ctx()?.service.canManualMerge ? "e 3-way" : "",
+                  lastOutcome ? "b result" : "",
+                  "r refresh",
+                  "Esc close",
+                ],
+                ["r refresh", "Shift+↑↓ range", "Space toggle"],
+                footer!.columns,
+              );
               text(frame, footer!.x, footer!.y, resolveHint, palette.muted, footer);
               return;
             }

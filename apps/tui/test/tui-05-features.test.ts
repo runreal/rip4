@@ -2,7 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
-import { UiStateStore, type ShellController, type ShellSnapshot, type Theme } from "@rip4/core";
+import {
+  UiStateStore,
+  type ConnectionManager,
+  type ShellController,
+  type ShellSnapshot,
+  type Theme,
+} from "@rip4/core";
 import { createTestApp, type Key } from "tui";
 import { createPromptHistory } from "../src/input-history.ts";
 import { createChangelistsPanel } from "../src/panels/changelists.ts";
@@ -536,17 +542,87 @@ describe("tui 0.5 feature adoption", () => {
   });
 });
 
+describe("connections page", () => {
+  function openApp() {
+    const { shell } = makeStubShell();
+    const row = { name: "Current settings", port: "p4:1666", user: "alice", discovered: false };
+    const state = {
+      rows: [
+        { ...row, id: "p1" },
+        { ...row, id: "p2", name: "Art depot" },
+      ],
+      statuses: {},
+      current: "p1",
+      connecting: false,
+      session: { status: "logged-in", connectionSettings: { port: "p4:1666", user: "alice" } },
+    };
+    const profiles = {
+      getSnapshot: () => state,
+      subscribe: () => () => {},
+      notices: { getSnapshot: () => [], subscribe: () => () => {}, acknowledge: () => {} },
+      cancel: () => {},
+    } as unknown as ConnectionManager;
+    const { view, keys } = createProtoView({ shell, profiles, onQuit: () => {} });
+    const app = createTestApp({ view, keys, columns: 140, rows: 32 });
+    return { app, state, screen: () => app.screen().join("\n") };
+  }
+
+  test("Escape and c both go back, even when a connection's name starts with c", () => {
+    const { app, screen } = openApp();
+    for (const key of ["escape", "c"]) {
+      app.press("c");
+      expect(screen()).toContain("Art depot");
+      expect(screen()).toContain("Esc back");
+      app.press(key);
+      expect(screen()).not.toContain("Art depot");
+    }
+    // `a` adds a connection instead of jumping to "Art depot"
+    app.press("c");
+    app.press("a");
+    expect(screen()).toContain("Add connection");
+    // Escape closes only the form
+    app.press("escape");
+    expect(screen()).not.toContain("Add connection");
+    expect(screen()).toContain("Art depot");
+  });
+
+  test("without a session there is nothing to go back to", () => {
+    const { app, state, screen } = openApp();
+    app.press("c");
+    state.session.status = "signed-out";
+    app.frame.redraw();
+    app.settle();
+    expect(screen()).not.toContain("Esc back");
+    app.press("escape");
+    expect(screen()).toContain("Art depot");
+  });
+
+  test("its key hints replace the diff search message, which returns afterwards", () => {
+    const { app, screen } = openApp();
+    app.press("4");
+    app.press("/");
+    app.type("shadow");
+    app.press("enter");
+    expect(screen()).toContain('Match 1/1 for "shadow"');
+    app.press("c");
+    expect(screen()).not.toContain("Match 1/1");
+    expect(screen()).toContain("m MFA");
+    app.press("escape");
+    expect(screen()).toContain("Match 1/1");
+  });
+});
+
 describe("submit panel on tui 0.5", () => {
-  async function openSubmitPanel() {
+  async function openSubmitPanel(columns = 120) {
     const entries = ["a", "b", "c"].map((name) => ({
-      file: { key: `//depot/${name}.ts`, path: `//depot/${name}.ts` },
+      file: { key: `text://depot/${name}.ts`, path: `//depot/${name}.ts` },
       candidate: { fromRev: 1, endRev: 2 },
     }));
     const stubShell = {
       getSnapshot: () => ({ status: "ready", client: "dev-main", workspaces: [], queue: [] }),
       submissionContext: {
         workspace: { client: "dev-main", Root: "/ws/dev-main" },
-        service: { resolvePlan: async () => ({ change: 42, entries }), canManualMerge: false },
+        service: { resolvePlan: async () => ({ change: 42, entries }), canManualMerge: true },
       },
     } as unknown as ShellController;
     const panel = createSubmitPanel(stubShell);
@@ -556,7 +632,7 @@ describe("submit panel on tui 0.5", () => {
       view: (frame) => {
         if (panel.isOpen()) panel.draw(frame, palette);
       },
-      columns: 120,
+      columns,
       rows: 28,
       mouse: true,
     });
@@ -578,6 +654,24 @@ describe("submit panel on tui 0.5", () => {
     expect(checked()).toBe(2);
     app.press("space");
     expect(checked()).toBe(1);
+  });
+
+  test("the resolve hints fit, dropping the least important first", async () => {
+    const wide = (await openSubmitPanel(140)).app.screen().join("\n");
+    expect(wide).toContain("Shift+↑↓ range");
+    expect(wide).toContain("r refresh · Esc close");
+
+    const narrow = (await openSubmitPanel(80)).app.screen().join("\n");
+    expect(narrow).toContain("t theirs · e 3-way · Esc close");
+    expect(narrow).not.toContain("r refresh");
+  });
+
+  test("the resolve confirmation lists depot paths, not internal keys", async () => {
+    const { app } = await openSubmitPanel();
+    app.press("y");
+    const screen = app.screen().join("\n");
+    expect(screen).toContain("• //depot/a.ts");
+    expect(screen).not.toContain("text://");
   });
 
   test("a click outside closes it, a click inside does not", async () => {

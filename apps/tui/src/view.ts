@@ -697,6 +697,12 @@ export function createProtoView(options: ProtoOptions) {
   const browsing = (state: ConnectionState | undefined) =>
     connectionsOpen || (state && (!state.session || state.session.status === "signed-out"));
 
+  /** The Connections page was opened over a live session, so there is a main view to go back to. */
+  const canLeaveConnections = () => {
+    const status = connection?.getSnapshot()?.session?.status;
+    return connectionsOpen && !!status && status !== "signed-out";
+  };
+
   function getQueueIndex(queue: ShellSnapshot["queue"]): QueueIndexCache {
     let cached = queueCache.get(queue);
     if (!cached) {
@@ -1206,6 +1212,8 @@ export function createProtoView(options: ProtoOptions) {
           profileHighlight = id;
         },
         activation: "manual",
+        // Letters are this page's shortcuts; matching names would take them first.
+        typeahead: false,
         onValueChange: (id) =>
           run(
             profiles!.open(id).then((session) => {
@@ -2239,9 +2247,11 @@ export function createProtoView(options: ProtoOptions) {
 
     const specialBanner = snapshot.warning
       ? printable(snapshot.warning)
-      : visualInfo ||
-        searchInfo ||
-        (filteringChanges ? "Type to filter CLs · Enter select · Esc clear filter" : "");
+      : managing
+        ? ""
+        : visualInfo ||
+          searchInfo ||
+          (filteringChanges ? "Type to filter CLs · Enter select · Esc clear filter" : "");
 
     if (specialBanner) {
       const style = snapshot.warning
@@ -2264,6 +2274,7 @@ export function createProtoView(options: ProtoOptions) {
       const hints: readonly KeyHintItem[] = managing
         ? [
             { key: "↵", label: "connect" },
+            ...(canLeaveConnections() ? [{ key: "Esc", label: "back" }] : []),
             { key: "a", label: "add" },
             { key: "e", label: "edit" },
             { key: "d", label: "remove" },
@@ -4240,6 +4251,11 @@ export function createProtoView(options: ProtoOptions) {
 
     if (profiles && state?.connecting && key.name === "escape") {
       profiles.cancel();
+      return true;
+    }
+
+    if (canLeaveConnections() && !anyModalOpen() && key.name === "escape") {
+      connectionsOpen = false;
       return true;
     }
 
