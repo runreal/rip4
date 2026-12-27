@@ -3,7 +3,8 @@ name: Release
 # Builds one standalone `rip4` bundle per target on that target's own runner
 # (the shim links the pinned P4API for the host platform, so nothing is
 # cross-compiled). A `v*` tag also collects the bundles into a DRAFT release;
-# a person reviews and publishes it. Bundles are unsigned.
+# a person reviews and publishes it. Bundles are unsigned. The npm packages are
+# published straight away.
 on:
   push:
     tags: ["v*"]
@@ -76,7 +77,7 @@ jobs:
             .lab/packages/rip4-*.zip
             .lab/packages/rip4-*.sha256
             .lab/packages/rip4-*/manifest.json
-      # Not published here: `npm publish` each tarball of a reviewed release.
+      # The npm job publishes these.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-${{ matrix.target }}
@@ -117,3 +118,29 @@ jobs:
             --title "rip4 ${GITHUB_REF_NAME#v}" \
             --notes "Binaries are unsigned: macOS Gatekeeper and Windows SmartScreen will warn. Verify each archive against SHA256SUMS before use. rip4 is MIT-licensed; each archive contains LICENSE, THIRD_PARTY_NOTICES.md and a manifest.json. On macOS and Linux, scripts/release/install.sh installs a downloaded archive after checking its SHA-256." \
             bundles/*.tar.gz bundles/*.zip bundles/SHA256SUMS scripts/release/install.sh
+
+  # npm trusts this workflow and environment by name (trusted publishing), so there is no token
+  # to store, and it adds provenance. The `npm` environment accepts only `v*` tags.
+  npm:
+    if: github.ref_type == 'tag'
+    needs: [bundle, draft]
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only Node and its npm: nothing is installed where packages can be published.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: npm
+          pattern: npm-*
+      - run: node scripts/release/npm-publish.ts npm
