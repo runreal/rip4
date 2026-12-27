@@ -3,7 +3,7 @@ import type { FSWatcher } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, expect, test, vi } from "vite-plus/test";
 import { CliTransport, P4 } from "@rip4/p4";
 import { LabServer, seed, type Seeded } from "@rip4/testkit";
 import {
@@ -93,6 +93,7 @@ test("watch mode auto-reloads open pending diff on external workspace save and p
     undefined,
     50,
   );
+  const refreshes = vi.spyOn(shell, "refreshPendingReview").mock.results;
   try {
     await shell.replace(shellSource(session, { port: server.p4port }));
     await shell.openReview({ kind: "pending", change: seeded.pending });
@@ -116,6 +117,13 @@ test("watch mode auto-reloads open pending diff on external workspace save and p
         shell.getSnapshot().reviewDiffs[utilFile.identity.key]?.patch?.includes("WATCHED") ?? false,
     );
     expect(shell.getSnapshot().reviewDiffs[utilFile.identity.key]?.patch).toContain("WATCHED");
+
+    // One save can be reported twice (file and directory watcher), so another refresh may
+    // still be running. It started signed in and would rightly read the next edit: let it finish.
+    for (let settled = -1; settled !== refreshes.length;) {
+      settled = refreshes.length;
+      await Promise.all(refreshes.map((refresh) => refresh.value));
+    }
 
     // When signed out, watch mode pauses and ignores external saves
     signedOut = true;
