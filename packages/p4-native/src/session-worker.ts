@@ -3,6 +3,15 @@ import { FfiConnection, RunStatus } from "./ffi-transport.ts";
 import { Slot, type Task, type WorkerEvent } from "./session-control.ts";
 
 let connection: FfiConnection | undefined;
+/** When the server last answered on this connection. */
+let answeredAt = 0;
+/**
+ * Firewalls, VPNs and proxies end quiet connections, few of them sooner than after 30 seconds.
+ * RIP4_IDLE_CHECK_MS lowers it, for tests.
+ */
+const IDLE_CHECK_MS = Math.min(10_000, Number(process.env.RIP4_IDLE_CHECK_MS) || 10_000);
+/** Many of them tell neither side, and the operating system then waits for minutes. */
+const IDLE_ANSWER_MS = 3_000;
 const port = parentPort;
 if (!port) throw new Error("rip4 session worker must run inside a worker thread");
 // Opening the library here would race with the other workers (see preloadLibrary).
@@ -24,10 +33,40 @@ function connect(target: FfiConnection, task: Task): void {
   post({ type: "connecting" });
   try {
     target.connect(task.settings, word);
+    answeredAt = performance.now();
   } catch (error) {
     if (Atomics.load(word, Slot.Cancel) === 0) throw error;
   }
   post({ type: "connected" });
+}
+
+/**
+ * Whether a connection that was quiet for a while still answers. A command sent on a dropped
+ * one fails and must not be sent again, since it may have changed something; this one changes
+ * nothing and says so before the real command is sent.
+ */
+function answers(target: FfiConnection, { settings }: Task, word: Int32Array): boolean {
+  if (performance.now() - answeredAt < IDLE_CHECK_MS) return true;
+  const ignore = () => true;
+  const refuse = () => undefined;
+  try {
+    const status = target.run(
+      settings,
+      "info",
+      ["-s"],
+      undefined,
+      false,
+      ignore,
+      word,
+      refuse,
+      IDLE_ANSWER_MS,
+    );
+    if (status !== RunStatus.Complete) return false;
+    answeredAt = performance.now();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 port.on("message", (data: Task | { shutdown: true }) => {
@@ -55,6 +94,7 @@ port.on("message", (data: Task | { shutdown: true }) => {
   try {
     if (data.reconnect) connection?.reset();
     connection ??= new FfiConnection();
+    if (alive() && connection.connected && !answers(connection, data, word)) connection.reset();
     if (alive() && !connection.connected) connect(connection, data);
     if (alive()) {
       const status = connection.run(
@@ -84,9 +124,11 @@ port.on("message", (data: Task | { shutdown: true }) => {
           return undefined;
         },
       );
-      if (status === RunStatus.Stopped) {
+      if (status === RunStatus.Complete) {
+        answeredAt = performance.now();
+      } else if (status === RunStatus.Stopped) {
         connection.reset();
-      } else if (status !== RunStatus.Complete) {
+      } else {
         connection.reset();
         if (status === RunStatus.Oversize)
           throw new Error(

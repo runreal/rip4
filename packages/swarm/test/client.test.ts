@@ -241,6 +241,14 @@ test("v9/v11 contracts (hand-typed, see fixtures.test.ts for captures), exact re
   expect(versionProbes).toBe(1);
   expect(attempts).toBe(10);
 });
+test("a comment on a review that Swarm has not read yet has no version", async () => {
+  const posted = { ...comment, body: "Early", context: { version: 0 } };
+  const swarm = client((url) => {
+    if (url.pathname.endsWith("/api/version")) return Response.json(version);
+    return Response.json({ error: null, messages: [], data: { comments: [posted] } });
+  });
+  expect((await swarm.addComment(5, { body: "Early" })).context).toEqual({});
+});
 test("typed responses fail closed without printing server or transport secrets", async () => {
   const foreign = (url: URL) =>
     Response.json(
