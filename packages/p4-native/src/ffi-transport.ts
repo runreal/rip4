@@ -210,7 +210,8 @@ export class FfiConnection {
   /**
    * `cancel` is a shared 32-bit word (index 0 of the view); setting it to
    * non-zero from any thread stops the command. `output` owns the bytes it is
-   * given and returns false to stop the command.
+   * given and returns false to stop the command. Without an end after `limitMs`, the
+   * command is stopped as if cancelled.
    */
   run(
     options: HostSettings,
@@ -221,6 +222,7 @@ export class FfiConnection {
     output: (bytes: Uint8Array<ArrayBuffer>) => boolean,
     cancel: Int32Array,
     prompt: (value: NativePrompt) => Uint8Array | undefined,
+    limitMs = Infinity,
   ): RunStatus {
     try {
       this.connect(options, cancel);
@@ -253,7 +255,7 @@ export class FfiConnection {
     if (isNullPointer(exec)) throw new Error("P4API could not start the command");
     let status: RunStatus;
     try {
-      this.pump(exec, output, cancel, prompt);
+      this.pump(exec, output, cancel, prompt, performance.now() + limitMs);
     } finally {
       // Also ends the command when a callback threw.
       status = symbols.p4x_exec_finish([exec]) as RunStatus;
@@ -271,6 +273,7 @@ export class FfiConnection {
     output: (bytes: Uint8Array<ArrayBuffer>) => boolean,
     cancel: Int32Array,
     prompt: (value: NativePrompt) => Uint8Array | undefined,
+    deadline: number,
   ): void {
     const { meta } = this;
     let buffer = this.buffer;
@@ -280,7 +283,7 @@ export class FfiConnection {
       cancelled = true;
     };
     for (;;) {
-      if (Atomics.load(cancel, 0) !== 0) stop();
+      if (Atomics.load(cancel, 0) !== 0 || performance.now() >= deadline) stop();
       const kind = symbols.p4x_exec_poll([exec, POLL_MS, buffer, buffer.length, meta]);
       const length = meta.readUInt32LE(0);
       switch (kind) {

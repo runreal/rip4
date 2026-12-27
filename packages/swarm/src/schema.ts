@@ -535,8 +535,11 @@ function context(value: unknown, mode: ParseMode): SwarmCommentContext {
         text(y, "comment.context.content.line", 8192),
       ),
     ),
-    ...optional("version", row.version === false ? undefined : row.version, (x) =>
-      id(x, "comment.context.version"),
+    // Swarm answers 0 for a comment on a review whose files it has not read yet.
+    ...optional(
+      "version",
+      row.version === false || row.version === 0 ? undefined : row.version,
+      (x) => id(x, "comment.context.version"),
     ),
   };
 }
