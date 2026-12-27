@@ -1,6 +1,6 @@
 // Packs the npm packages into .lab/npm/ and checks them from a clean install:
 // @rip4/p4, @rip4/p4-native and @rip4/swarm (compiled JavaScript), and @rip4/libp4x-<target>
-// with this platform's library. Publishing is left to a person. Every target's own
+// with this platform's library. npm-publish.ts publishes them. Every target's own
 // runner makes its library package; the JavaScript ones are the same everywhere.
 // `--pack` only packs and `--check` only checks, so that a release can store what it
 // packed before the check runs other people's packages.
@@ -21,9 +21,8 @@ import { PROG_VERSION } from "../../packages/p4/src/transport.ts";
 import { defaultLibraryPath } from "../../packages/p4-native/src/executable.ts";
 import { LabServer, REPO_ROOT, seed } from "../../packages/testkit/src/index.ts";
 import { libraryNotices } from "./notices.ts";
+import { NPM_TARGETS as TARGETS } from "./npm-targets.ts";
 
-/** The targets that release.yml builds. Alpine is absent: P4API needs glibc. */
-const TARGETS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
 const target = `${process.platform}-${process.arch}`;
 if (!TARGETS.includes(target)) throw new Error(`No npm package for ${target}`);
 const windows = process.platform === "win32";
