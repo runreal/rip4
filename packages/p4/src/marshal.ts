@@ -2,6 +2,7 @@
 // accepts: a stream of dictionaries whose keys are byte strings and whose values
 // are byte strings or 32-bit integers. The format is documented by Python
 // (Lib/marshal) and by the `-G` global option; nothing here is Perforce-specific.
+import { encodeField, type CodePage } from "./code-page.ts";
 import { setField, type TaggedRecord } from "./transport.ts";
 
 const DICT = 0x7b; // '{'
@@ -18,6 +19,11 @@ export type MarshalRecord = {
 /** Incremental decoder: push chunks, receive complete records. */
 export class MarshalDecoder {
   private buffer: Uint8Array = new Uint8Array(0);
+  private readonly page: CodePage | undefined;
+
+  constructor(page?: CodePage) {
+    this.page = page;
+  }
 
   push(chunk: Uint8Array): MarshalRecord[] {
     const merged = new Uint8Array(this.buffer.length + chunk.length);
@@ -79,7 +85,7 @@ export class MarshalDecoder {
         if (!value) return undefined;
         // `data` of text/binary records is payload, not a field: keep it as bytes.
         if (key === "data") record.bytes[key] = value.slice();
-        setField(record.fields, key, value);
+        setField(record.fields, key, value, this.page);
       } else if (data[at] === INT) {
         if (at + 5 > data.length) return undefined;
         record.ints[key] = view.getInt32(at + 1, true);
@@ -92,19 +98,18 @@ export class MarshalDecoder {
 }
 
 /** Encodes one dictionary of string fields, as read by `p4 -G <spec> -i`. */
-export function encodeMarshal(fields: TaggedRecord): Uint8Array {
+export function encodeMarshal(fields: TaggedRecord, page?: CodePage): Uint8Array {
   const encoder = new TextEncoder();
   const parts: Uint8Array[] = [Uint8Array.of(DICT)];
-  const pushString = (text: string) => {
-    const bytes = encoder.encode(text);
+  const pushString = (bytes: Uint8Array) => {
     const header = new Uint8Array(5);
     header[0] = STRING;
     new DataView(header.buffer).setUint32(1, bytes.length, true);
     parts.push(header, bytes);
   };
   for (const [key, value] of Object.entries(fields)) {
-    pushString(key);
-    pushString(value);
+    pushString(encoder.encode(key));
+    pushString(encodeField(key, value, page));
   }
   parts.push(Uint8Array.of(END));
   const total = parts.reduce((sum, part) => sum + part.length, 0);

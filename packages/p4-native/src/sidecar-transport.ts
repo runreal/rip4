@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { hostCommand as defaultHostCommand } from "./executable.ts";
 import {
+  connectionCodePage,
   laneFor,
   type CommandArg,
   type ConnectionSettings,
@@ -281,6 +282,7 @@ export class SidecarTransport implements Transport {
       const value = key === "cwd" ? (options.cwd ?? this.settings.cwd) : this.settings[key];
       if (value !== undefined) settings[key] = value;
     }
+    const page = connectionCodePage({ charset: settings.charset, env: this.shared.env });
     const body = json({
       command,
       args: packArgs(args),
@@ -345,7 +347,7 @@ export class SidecarTransport implements Transport {
         if (controller.signal.aborted) break;
         const batch = pending.queue.shift();
         if (batch) {
-          const decode = outputs(batch);
+          const decode = outputs(batch, page);
           for (;;) {
             let item: IteratorResult<Output>;
             try {

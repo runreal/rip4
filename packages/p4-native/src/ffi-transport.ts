@@ -8,12 +8,16 @@ import { compiled, defaultLibraryPath } from "./executable.ts";
 import {
   PROG_NAME,
   PROG_VERSION,
+  connectionCodePage,
+  decodeText,
+  encodeArgument,
+  type CodePage,
   type CommandArg,
   type MergeFiles,
   type Prompt,
   type TaggedRecord,
 } from "@rip4/p4";
-import { formatForm } from "./form.ts";
+import { encodeForm } from "./form.ts";
 import type { HostSettings } from "./session-control.ts";
 
 const ABI_VERSION = 7;
@@ -46,7 +50,6 @@ const MAX_EVENT = 16 * 1024 * 1024;
 /** How long one native wait lasts, and so how late a cancel can be noticed. */
 const POLL_MS = 25;
 
-const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 /** ffi-rs keeps its open libraries by name, in one table for the whole process. */
@@ -125,8 +128,8 @@ export function preloadLibrary(): void {
 }
 
 /** NUL-separated list; always at least one byte so the pointer is valid. */
-function packed(items: readonly CommandArg[]): Buffer {
-  const words = items.map((item) => (typeof item === "string" ? encoder.encode(item) : item));
+function packed(items: readonly CommandArg[], page?: CodePage): Buffer {
+  const words = items.map((item) => (typeof item === "string" ? encodeArgument(item, page) : item));
   const data = Buffer.alloc(
     Math.max(
       1,
@@ -142,7 +145,7 @@ function packed(items: readonly CommandArg[]): Buffer {
   return data;
 }
 
-const cstring = (text: string) => packed([text]);
+const cstring = (text: string, page?: CodePage) => packed([text], page);
 
 function readPrompt(kind: number, text: string, secret: boolean): NativePrompt | undefined {
   if (kind === Event.Prompt) return { kind: "text", text, secret };
@@ -186,7 +189,7 @@ export class FfiConnection {
     add("tickets", env.P4TICKETS);
     add("trust", env.P4TRUST);
     add("enviro", env.P4ENVIRO);
-    const bytes = packed(settings);
+    const bytes = packed(settings, connectionCodePage({ charset }));
     const connecting = symbols.p4x_connect_start([bytes, bytes.length]);
     if (isNullPointer(connecting)) throw new Error("P4API connect failed: no thread could start");
     let cancelled = false;
@@ -233,16 +236,17 @@ export class FfiConnection {
     const { bound } = this;
     const handle = this.handle!;
     const { client, cwd } = options;
+    const page = connectionCodePage(options);
     if (client && client !== bound.client) {
-      symbols.p4x_set_client([handle, cstring(client)]);
+      symbols.p4x_set_client([handle, cstring(client, page)]);
       bound.client = client;
     }
     if (cwd && cwd !== bound.cwd) {
-      symbols.p4x_set_cwd([handle, cstring(cwd)]);
+      symbols.p4x_set_cwd([handle, cstring(cwd, page)]);
       bound.cwd = cwd;
     }
-    const packedArgs = packed(args);
-    const input = Buffer.from(inputRecord ? formatForm(inputRecord) : "");
+    const packedArgs = packed(args, page);
+    const input = inputRecord ? encodeForm(inputRecord, page) : Buffer.alloc(0);
     const exec = symbols.p4x_exec_start([
       handle,
       cstring(command),
@@ -255,7 +259,7 @@ export class FfiConnection {
     if (isNullPointer(exec)) throw new Error("P4API could not start the command");
     let status: RunStatus;
     try {
-      this.pump(exec, output, cancel, prompt, performance.now() + limitMs);
+      this.pump(exec, output, cancel, prompt, performance.now() + limitMs, page);
     } finally {
       // Also ends the command when a callback threw.
       status = symbols.p4x_exec_finish([exec]) as RunStatus;
@@ -274,6 +278,7 @@ export class FfiConnection {
     cancel: Int32Array,
     prompt: (value: NativePrompt) => Uint8Array | undefined,
     deadline: number,
+    page: CodePage | undefined,
   ): void {
     const { meta } = this;
     let buffer = this.buffer;
@@ -303,7 +308,7 @@ export class FfiConnection {
         }
         case Event.Prompt:
         case Event.Merge: {
-          const text = decoder.decode(buffer.subarray(0, length));
+          const text = decodeText(buffer.subarray(0, length), page);
           buffer = this.buffer;
           const request = readPrompt(kind, text, meta.readUInt32LE(4) !== 0);
           const answer = request && prompt(request);

@@ -6,28 +6,31 @@
 // under the typed layer: the stock CLI, in-process P4API, or a future native
 // protocol implementation.
 
-/** One tagged record. Values are strings; see `rawBytes` for non-UTF-8 values. */
+import { decodeField, type CodePage } from "./code-page.ts";
+
+/** One tagged record. Values are strings; see `rawBytes` for values without an exact one. */
 export type TaggedRecord = Record<string, string>;
 
 const RAW = Symbol.for("rip4.rawBytes");
 
 /**
  * Perforce values are byte strings (paths on non-Unicode servers need not be
- * UTF-8). Values that are not valid UTF-8 are decoded with replacement
- * characters for display, and their exact bytes are kept here.
+ * UTF-8). Values whose text cannot be sent back as the same bytes are decoded
+ * for display, and their exact bytes are kept here.
  */
 export function rawBytes(record: TaggedRecord, key: string): Uint8Array | undefined {
   return (record as { [RAW]?: Map<string, Uint8Array> })[RAW]?.get(key);
 }
 
-const strict = new TextDecoder("utf-8", { fatal: true });
-const lossy = new TextDecoder("utf-8");
-
-export function setField(record: TaggedRecord, key: string, bytes: Uint8Array): void {
-  try {
-    record[key] = strict.decode(bytes);
-  } catch {
-    record[key] = lossy.decode(bytes);
+export function setField(
+  record: TaggedRecord,
+  key: string,
+  bytes: Uint8Array,
+  page?: CodePage,
+): void {
+  const { text, exact } = decodeField(key, bytes, page);
+  record[key] = text;
+  if (!exact) {
     const holder = record as { [RAW]?: Map<string, Uint8Array> };
     if (!holder[RAW]) Object.defineProperty(holder, RAW, { value: new Map(), enumerable: false });
     holder[RAW]!.set(key, new Uint8Array(bytes));

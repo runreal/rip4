@@ -5,9 +5,13 @@ import { LabServer, seed } from "@rip4/testkit";
 import {
   P4,
   CliTransport,
+  connectionCodePage,
+  encodeArgument,
+  fileArgument,
   fileHistory,
   fileIdentity,
   revisionSpec,
+  type FileIdentity,
   type Transport,
 } from "@rip4/p4";
 import { openTestHost } from "../../p4-native/test/fixture-host.ts";
@@ -19,6 +23,13 @@ import {
   locateAnchor,
 } from "../src/index.ts";
 
+/** The bytes the server gets for this file. Windows reads names in its code page, so they can be text. */
+const sentBytes = (file: FileIdentity) => {
+  const sent = fileArgument(file);
+  return Buffer.from(
+    typeof sent === "string" ? encodeArgument(sent, connectionCodePage({ env: {} })) : sent,
+  ).toString("hex");
+};
 const utf16 = (value: string) =>
   Buffer.concat([Buffer.from([255, 254]), Buffer.from(value, "utf16le")]);
 function hunks(patch: string): string {
@@ -223,7 +234,7 @@ for (const native of [false, true]) {
         { server: server.p4port, root: rawRoot, cache },
         signal,
       );
-      expect(rawSession.files[0]?.identity.bytes).toBe(rawPath.toString("hex"));
+      expect(sentBytes(rawSession.files[0]!.identity)).toBe(rawPath.toString("hex"));
       const rawDiff = await rawSession.load(rawSession.files[0]!.identity.key, signal);
       expect(rawDiff.patch).toContain("+before");
       const anchored = createAnchor(

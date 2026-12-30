@@ -22,6 +22,7 @@ import {
   fileSizes,
   scanFiles,
   P4CommandError,
+  connectionCodePage,
   rawBytes,
   clientFields,
   diff2,
@@ -252,10 +253,12 @@ export function transportConformance(name: string, factory: TransportFactory): v
       await server.p4(["add", "-t", "binary", "fixture.bin"], { client, cwd: root });
       const bound = p4.with({ client, cwd: root });
       const { records } = await bound.run("opened", []);
-      expect(records[0]!.depotFile).toBe("//depot/byte-�.bin");
-      expect(rawBytes(records[0]!, "depotFile")).toEqual(new Uint8Array(depotFile));
       const roundTrip = await bound.run("opened", [depotFile]);
-      expect(rawBytes(roundTrip.records[0]!, "depotFile")).toEqual(new Uint8Array(depotFile));
+      const page = connectionCodePage({ env: {} })?.decode(depotFile);
+      for (const record of [records[0]!, roundTrip.records[0]!]) {
+        expect(record.depotFile).toBe(page ?? "//depot/byte-�.bin");
+        expect(rawBytes(record, "depotFile")).toEqual(page ? undefined : new Uint8Array(depotFile));
+      }
       const [file] = await openedWithIdentity(bound);
       const change = await bound.createChange("Raw path identity");
       const move = await collect(
@@ -266,6 +269,53 @@ export function transportConformance(name: string, factory: TransportFactory): v
       );
       expect((await openedWithIdentity(bound, { change }))[0]?.identity).toEqual(file!.identity);
     });
+
+    // Needs a system code page with these letters, as Western European Windows has.
+    test.runIf(connectionCodePage({ env: {} })?.encode("öé"))(
+      "Windows names keep their letters on a non-Unicode server",
+      async () => {
+        const client = "ansi-fixture";
+        const root = join(server.workspaceRoot(client), "Büro");
+        mkdirSync(root, { recursive: true });
+        await p4.run("client", ["-i"], {
+          input: {
+            Client: client,
+            Owner: "dev",
+            Root: root,
+            View0: `//depot/ansi/... //${client}/...`,
+          },
+        });
+        const bound = p4.with({ client, cwd: root });
+        const local = join(root, "Größe é.txt");
+        writeFileSync(local, "one\n");
+        const change = await bound.createChange("Prüfung");
+        await bound.run("add", ["-c", String(change), local]);
+        const depotFile = "//depot/ansi/Größe é.txt";
+        // Stock p4 sees the same single-byte name.
+        const stock = await server.p4(["-ztag", "opened"], { client, cwd: root });
+        expect(stock.stdout).not.toContain("Ã");
+        const [opened] = await openedWithIdentity(bound, { change });
+        expect(opened!.identity).toEqual({ path: depotFile, key: `text:${depotFile}` });
+        const [mapped] = await openedWithMappings(bound, change);
+        expect(mapped!.clientFile).toBe(local);
+        expect((await bound.run("fstat", [local])).records[0]!.clientFile).toBe(local);
+        await editChange(bound, change, "Prüfung 東京");
+        expect((await bound.changeSpec(change)).Files).toEqual([{ Files: depotFile }]);
+        const submitted = await bound.submit(change);
+        const described = await bound.describe(submitted);
+        expect(described.desc).toContain("Prüfung 東京");
+        expect(described.files[0]!.depotFile).toBe(depotFile);
+
+        // A name another system added as UTF-8 has its code page spelling on disk.
+        const foreign = Buffer.from("//depot/ansi/ö.txt");
+        await bound.run("copy", ["-v", depotFile, foreign]);
+        const [copied] = await openedWithIdentity(bound);
+        expect(copied!.identity.path).toBe("//depot/ansi/Ã¶.txt");
+        const again = await bound.run("opened", [copied!.identity.path]);
+        expect(again.records[0]!.depotFile).toBe(copied!.identity.path);
+        await bound.run("revert", ["//depot/ansi/..."]);
+      },
+    );
 
     test("reads UTF-8 depot paths against a Unicode-mode p4d", async () => {
       const unicode = await LabServer.start({ unicode: true });
@@ -298,6 +348,9 @@ export function transportConformance(name: string, factory: TransportFactory): v
           expect((await typed.opened())[0]!.depotFile).toBe(depotFile);
           const { records } = await typed.run("opened", []);
           expect(rawBytes(records[0]!, "depotFile")).toBeUndefined();
+          // The name also works as an argument, which Windows' p4.exe cannot take directly.
+          const [found] = await typed.opened({ paths: [depotFile] });
+          expect(found!.depotFile).toBe(depotFile);
         } finally {
           await typed.close();
         }
