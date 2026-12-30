@@ -147,7 +147,7 @@ export interface Transport {
 
 /** The identity this project reports to servers (`prog`), never the stock client's. */
 export const PROG_NAME = "rip4";
-export const PROG_VERSION = "0.0.4";
+export const PROG_VERSION = "0.0.5";
 
 export async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
   const values: T[] = [];
