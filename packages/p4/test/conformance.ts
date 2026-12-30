@@ -22,7 +22,9 @@ import {
   fileSizes,
   scanFiles,
   P4CommandError,
+  systemCodePage,
   rawBytes,
+  saveWorkspace,
   clientFields,
   diff2,
   dirs,
@@ -252,10 +254,12 @@ export function transportConformance(name: string, factory: TransportFactory): v
       await server.p4(["add", "-t", "binary", "fixture.bin"], { client, cwd: root });
       const bound = p4.with({ client, cwd: root });
       const { records } = await bound.run("opened", []);
-      expect(records[0]!.depotFile).toBe("//depot/byte-�.bin");
-      expect(rawBytes(records[0]!, "depotFile")).toEqual(new Uint8Array(depotFile));
       const roundTrip = await bound.run("opened", [depotFile]);
-      expect(rawBytes(roundTrip.records[0]!, "depotFile")).toEqual(new Uint8Array(depotFile));
+      const page = systemCodePage()?.decode(depotFile);
+      for (const record of [records[0]!, roundTrip.records[0]!]) {
+        expect(record.depotFile).toBe(page ?? "//depot/byte-�.bin");
+        expect(rawBytes(record, "depotFile")).toEqual(page ? undefined : new Uint8Array(depotFile));
+      }
       const [file] = await openedWithIdentity(bound);
       const change = await bound.createChange("Raw path identity");
       const move = await collect(
@@ -266,6 +270,90 @@ export function transportConformance(name: string, factory: TransportFactory): v
       );
       expect((await openedWithIdentity(bound, { change }))[0]?.identity).toEqual(file!.identity);
     });
+
+    // Needs a system code page with these letters, as Western European Windows has.
+    test.runIf(systemCodePage()?.encode("öé"))(
+      "Windows names keep their letters on a non-Unicode server",
+      async () => {
+        const client = "büro-fixture";
+        const root = join(server.workspaceRoot(client), "Büro");
+        mkdirSync(root, { recursive: true });
+        await p4.run("client", ["-i"], {
+          input: {
+            Client: client,
+            Owner: "dev",
+            Root: root,
+            View0: `//depot/ansi/... //${client}/...`,
+          },
+        });
+        const bound = p4.with({ client, cwd: root });
+        const local = join(root, "Größe é.txt");
+        writeFileSync(local, "one\n");
+        await bound.run("job", ["-i"], {
+          input: { Job: "café", Status: "open", User: "dev", Description: "work" },
+        });
+        const [job] = (await bound.run("job", ["-o", "café"])).records;
+        expect(job).toMatchObject({ Job: "café", Description: "work\n" });
+        const change = await bound.createChange("Prüfung");
+        expect((await bound.run("change", ["-o", String(change)])).records[0]!.Client).toBe(client);
+        const spec = await workspaceSpec(bound, client);
+        await saveWorkspace(bound, { ...spec, description: "Büro 東京" }, spec);
+        expect((await workspaceSpec(bound, client)).fields.Description).toContain("Büro 東京");
+        await bound.run("add", ["-c", String(change), local]);
+        const depotFile = "//depot/ansi/Größe é.txt";
+        // Stock p4 sees the same single-byte name.
+        const stock = await server.p4(["-ztag", "opened"], { client, cwd: root });
+        expect(stock.stdout).not.toContain("Ã");
+        const [opened] = await openedWithIdentity(bound, { change });
+        expect(opened!.identity).toEqual({ path: depotFile, key: `text:${depotFile}` });
+        const [mapped] = await openedWithMappings(bound, change);
+        expect(mapped!.clientFile).toBe(local);
+        expect((await bound.run("fstat", [local])).records[0]!.clientFile).toBe(local);
+        await editChange(bound, change, "Prüfung 東京");
+        expect((await bound.changeSpec(change)).Files).toEqual([{ Files: depotFile }]);
+        const submitted = await bound.submit(change);
+        const described = await bound.describe(submitted);
+        expect(described.desc).toContain("Prüfung 東京");
+        expect(described.files[0]!.depotFile).toBe(depotFile);
+
+        // A name another system added as UTF-8 has its code page spelling on disk.
+        const foreign = Buffer.from("//depot/ansi/ö.txt");
+        await bound.run("copy", ["-v", depotFile, foreign]);
+        const [copied] = await openedWithIdentity(bound);
+        expect(copied!.identity.path).toBe("//depot/ansi/Ã¶.txt");
+        const again = await bound.run("opened", [copied!.identity.path]);
+        expect(again.records[0]!.depotFile).toBe(copied!.identity.path);
+        const missing = `${copied!.identity.path}x`;
+        const { warnings } = await bound.run("fstat", [missing]);
+        expect(warnings.map(({ text }) => text).join()).toContain(missing);
+        await bound.run("revert", ["//depot/ansi/..."]);
+
+        if (!bound.transport.persistent) return;
+        // The bytes of this name are valid UTF-8 for another one.
+        const merged = join(root, "Ã¶.txt");
+        const save = async (text: string, submit = true) => {
+          await writeFile(merged, text);
+          if (submit) await bound.run("submit", ["-d", "merge", merged]);
+        };
+        await bound.run("add", [merged]);
+        await save("base\n");
+        await bound.run("edit", [merged]);
+        await save("theirs\n");
+        await bound.run("sync", [`${merged}#1`]);
+        await bound.run("edit", [merged]);
+        await save("yours\n", false);
+        await bound.run("sync", [merged]);
+        const files: string[] = [];
+        await bound.run("resolve", [merged], {
+          onMerge: ({ yours }) => {
+            files.push(yours);
+            return "skip";
+          },
+        });
+        expect(files).toEqual([merged]);
+        await bound.run("revert", [merged]);
+      },
+    );
 
     test("reads UTF-8 depot paths against a Unicode-mode p4d", async () => {
       const unicode = await LabServer.start({ unicode: true });
@@ -298,6 +386,63 @@ export function transportConformance(name: string, factory: TransportFactory): v
           expect((await typed.opened())[0]!.depotFile).toBe(depotFile);
           const { records } = await typed.run("opened", []);
           expect(rawBytes(records[0]!, "depotFile")).toBeUndefined();
+          // The name also works as an argument, which Windows' p4.exe cannot take directly.
+          const [found] = await typed.opened({ paths: [depotFile] });
+          expect(found!.depotFile).toBe(depotFile);
+          if (process.platform === "win32") {
+            // P4 finds the charset itself, and then takes its settings as UTF-8 too.
+            const folder = join(cwd, "Büro");
+            mkdirSync(folder, { recursive: true });
+            const { P4CHARSET: _utf8, ...plain } = unicode.env();
+            writeFileSync(join(folder, ".p4inherit"), "P4CHARSET=utf8\n");
+            // p4.exe takes its own options in the code page.
+            const user = name === "stock p4 CLI (-G)" ? "dev" : "büro";
+            for (const extra of [{ P4CHARSET: "utf8" }, { P4CONFIG: ".p4inherit" }]) {
+              const inherited = new P4(
+                await factory(unicode, {
+                  port: unicode.p4port,
+                  user,
+                  client,
+                  cwd: folder,
+                  env: { ...plain, ...extra },
+                }),
+              );
+              try {
+                const { records } = await inherited.run("info", []);
+                if ("P4CHARSET" in extra || name === "stock p4 CLI (-G)") {
+                  expect(records[0]!.userName).toBe(user);
+                  expect(records[0]!.clientCwd!.toLowerCase()).toBe(folder.toLowerCase());
+                  const [found] = await inherited.opened({ allClients: true, paths: [depotFile] });
+                  expect(found?.depotFile).toBe(depotFile);
+                } else expect(records[0]!.clientCwd).toBeDefined();
+              } finally {
+                await inherited.close();
+              }
+            }
+          }
+          // Without the setting, the name is not taken for the system's code page.
+          writeFileSync(join(cwd, ".p4charset"), "P4CHARSET=utf8\n");
+          const { P4CHARSET: _charset, ...env } = unicode.env();
+          const settings = { port: unicode.p4port, user: "dev", client, cwd };
+          for (const [extra, expected] of [
+            [{ P4CONFIG: ".p4charset" }, depotFile],
+            [{}, undefined],
+          ] as const) {
+            const other = new P4(
+              await factory(unicode, { ...settings, env: { ...env, ...extra } }),
+            );
+            try {
+              const { records } = await other.run("opened", []);
+              const record = records[0];
+              // P4 may lose letters here, but none may turn into another one.
+              if (record && record.depotFile !== depotFile)
+                expect(record.depotFile).toMatch(/^[ -~\ufffd]+$/);
+              if (expected && name === "stock p4 CLI (-G)")
+                expect(record?.depotFile).toBe(expected);
+            } finally {
+              await other.close();
+            }
+          }
         } finally {
           await typed.close();
         }

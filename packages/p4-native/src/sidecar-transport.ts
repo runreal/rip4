@@ -1,7 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { hostCommand as defaultHostCommand } from "./executable.ts";
 import {
+  connectionCodePage,
+  inheritedCharset,
   laneFor,
+  systemCodePage,
+  UnicodeModes,
+  type CodePage,
   type CommandArg,
   type ConnectionSettings,
   type MergeFiles,
@@ -223,6 +228,10 @@ interface Shared {
   closed: boolean;
   env?: ConnectionSettings["env"];
   libraryPath?: string | undefined;
+  /** Whether each server is in Unicode mode. */
+  unicode: UnicodeModes;
+  /** The charset that P4API finds in its own settings, by server and folder. */
+  charsets: Map<string, Promise<string | undefined>>;
 }
 export class SidecarTransport implements Transport {
   readonly kind = "p4api-sidecar";
@@ -241,7 +250,14 @@ export class SidecarTransport implements Transport {
     const command = hostCommand ?? defaultHostCommand();
     return new SidecarTransport(
       settings,
-      { command, closed: false, env: settings.env, libraryPath },
+      {
+        command,
+        closed: false,
+        env: settings.env,
+        libraryPath,
+        unicode: new UnicodeModes(),
+        charsets: new Map(),
+      },
       true,
     );
   }
@@ -273,6 +289,69 @@ export class SidecarTransport implements Transport {
     args: readonly CommandArg[],
     options: RunOptions = {},
   ): AsyncGenerator<Output> {
+    const { port, charset } = this.settings;
+    const cwd = options.cwd ?? this.settings.cwd;
+    const lane = options.lane ?? laneFor(command);
+    // Asked before the first command: a lane cannot run another one while records wait.
+    // `trust` comes before the server says anything.
+    const page =
+      command === "trust"
+        ? undefined
+        : await connectionCodePage(charset, () =>
+            this.shared.unicode.get(
+              port || `cwd:${cwd ?? ""}`,
+              // Another account has its own connection, whose lane does not wait for this one.
+              JSON.stringify([lane, this.settings.user, this.settings.host, charset]),
+              options.signal,
+              (signal) => {
+                const { client: _client, ...settings } = this.settings;
+                return new SidecarTransport(settings, this.shared, false).execute("info", ["-s"], {
+                  lane,
+                  signal,
+                  ...(cwd ? { cwd } : {}),
+                });
+              },
+            ),
+          );
+    yield* this.execute(command, args, options, page);
+  }
+
+  /** The code page that P4API opens local files in and takes settings in: none with a charset. */
+  private async localCodePage(settings: HostSettings): Promise<CodePage | undefined> {
+    const { port, user, host, cwd, charset } = settings;
+    const env = this.shared.env ?? process.env;
+    const page = systemCodePage();
+    if (
+      !page ||
+      ![user, host, cwd, env.P4TICKETS, env.P4TRUST, env.P4ENVIRO].some(
+        (value) => value && /[^\0-\x7f]/.test(value),
+      )
+    )
+      return undefined;
+    let effective = charset;
+    if (!effective) {
+      const { charsets } = this.shared;
+      const key = JSON.stringify([port, cwd]);
+      let inherited = charsets.get(key);
+      if (!inherited) {
+        inherited = inheritedCharset({
+          ...(port ? { port } : {}),
+          ...(cwd ? { cwd } : {}),
+          ...(this.shared.env ? { env: this.shared.env } : {}),
+        }).catch(() => undefined);
+        charsets.set(key, inherited);
+      }
+      effective = await inherited;
+    }
+    return !effective || /^none$/i.test(effective) ? page : undefined;
+  }
+
+  private async *execute(
+    command: string,
+    args: readonly CommandArg[],
+    options: RunOptions,
+    page?: CodePage,
+  ): AsyncGenerator<Output> {
     options.signal?.throwIfAborted();
     if (this.shared.closed) throw new Error("rip4 session transport is closed");
     // Only connection fields cross the wire; the environment went to the host at spawn.
@@ -281,6 +360,9 @@ export class SidecarTransport implements Transport {
       const value = key === "cwd" ? (options.cwd ?? this.settings.cwd) : this.settings[key];
       if (value !== undefined) settings[key] = value;
     }
+    if (page) settings.codePage = String(page.number);
+    const system = await this.localCodePage(settings);
+    if (system) settings.systemCodePage = String(system.number);
     const body = json({
       command,
       args: packArgs(args),
@@ -345,7 +427,7 @@ export class SidecarTransport implements Transport {
         if (controller.signal.aborted) break;
         const batch = pending.queue.shift();
         if (batch) {
-          const decode = outputs(batch);
+          const decode = outputs(batch, page);
           for (;;) {
             let item: IteratorResult<Output>;
             try {

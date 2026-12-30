@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   CliTransport,
@@ -8,6 +8,7 @@ import {
   authIssue,
   loginStatus,
   collect,
+  systemCodePage,
   type ConnectionSettings,
 } from "@rip4/p4";
 import { openTestHost } from "../../p4-native/test/fixture-host.ts";
@@ -285,3 +286,23 @@ test("changed fingerprint is a hard stop without replacing trust or showing pass
     ).rejects.toMatchObject({ name: "FingerprintChangedError" });
   expect(readFileSync(settings.env!.P4TRUST!, "utf8")).toBe(previous);
 });
+
+// Needs a system code page with this letter, as Western European Windows has.
+test.runIf(systemCodePage()?.encode("ü"))(
+  "tickets and trust below a Windows folder with a non-ASCII name are the ones stock p4 uses",
+  async () => {
+    const home = join(lab.base, "Büro");
+    mkdirSync(home, { recursive: true });
+    const env = {
+      ...settings.env,
+      P4TRUST: join(home, "p4trust.txt"),
+      P4TICKETS: join(home, "p4tickets.txt"),
+    };
+    const session = await connect(native, { ...settings, env }, prompts);
+    await session.close();
+    expect(existsSync(env.P4TRUST)).toBe(true);
+    expect(existsSync(env.P4TICKETS)).toBe(true);
+    expect(await loginStatus(new P4(stock({ ...settings, env })))).toMatchObject({ user: "dev" });
+  },
+  30_000,
+);

@@ -1,6 +1,19 @@
 export * from "./transport.ts";
 export * from "./records.ts";
 export {
+  connectionCodePage,
+  decodeText,
+  encodeArgument,
+  encodeArguments,
+  decodeField,
+  encodeField,
+  isAscii,
+  UnicodeModes,
+  systemCodePage,
+  windowsCodePage,
+  type CodePage,
+} from "./code-page.ts";
+export {
   P4,
   P4CommandError,
   type CommandResult,

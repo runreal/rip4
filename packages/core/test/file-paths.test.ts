@@ -2,7 +2,16 @@ import { expect, test } from "vite-plus/test";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { LabServer } from "@rip4/testkit";
-import { CliTransport, P4, rawBytes, workspaceLiteral, type FileIdentity } from "@rip4/p4";
+import {
+  CliTransport,
+  P4,
+  systemCodePage,
+  encodeArgument,
+  fileArgument,
+  fileIdentity,
+  workspaceLiteral,
+  type FileIdentity,
+} from "@rip4/p4";
 import { ReviewSession } from "@rip4/review";
 import { openTestHost } from "../../p4-native/test/fixture-host.ts";
 import { FileService, WorkspaceService, connect, shellSource } from "../src/index.ts";
@@ -15,6 +24,13 @@ const readText = async (path: string) => (await readFile(path, "utf8")).replaceA
 // NTFS forbids `*` in filenames, so Windows tests cover `@ # %`.
 const WILDCARDS =
   process.platform === "win32" ? (["@", "#", "%"] as const) : (["@", "#", "%", "*"] as const);
+/** The bytes the server gets for this file. Windows reads names in its code page, so they can be text. */
+const sentBytes = (file: FileIdentity) => {
+  const sent = fileArgument(file);
+  return Buffer.from(
+    typeof sent === "string" ? encodeArgument(sent, systemCodePage()) : sent,
+  ).toString("hex");
+};
 /** Submitted change descriptions under a browser folder, through the shell's history source. */
 async function folderHistory(
   server: LabServer,
@@ -379,7 +395,7 @@ for (const native of [false, true]) {
       const listing = await service.browse(ws, "workspace", folder.identity, signal());
       const row = listing.rows.find((item) => item.name === "base.txt")!;
       expect(row.state).toEqual(["synced"]);
-      expect(row.identity.bytes).toBe(rawFile.toString("hex"));
+      expect(sentBytes(row.identity)).toBe(rawFile.toString("hex"));
       expect(await folderHistory(server, native, ws, folder.identity)).toEqual(["Raw lazy copy"]);
 
       // edit, review and revert the raw file by its exact bytes
@@ -412,11 +428,7 @@ for (const native of [false, true]) {
         ).failed,
       ).toBe(false);
       const opened = await p4.run("opened", ["-c", String(change)]);
-      expect(
-        opened.records
-          .map((record) => Buffer.from(rawBytes(record, "depotFile")!).toString("hex"))
-          .sort(),
-      ).toEqual(
+      expect(opened.records.map((record) => sentBytes(fileIdentity(record))).sort()).toEqual(
         [rawFile, Buffer.concat([raw, Buffer.from("/planned.txt")])]
           .map((item) => item.toString("hex"))
           .sort(),
@@ -447,7 +459,7 @@ for (const native of [false, true]) {
         "reconcile",
         signal(),
       );
-      expect(scan.rows.map((item) => [item.action, item.file.bytes]).sort()).toEqual(
+      expect(scan.rows.map((item) => [item.action, sentBytes(item.file)]).sort()).toEqual(
         [
           ["add", Buffer.concat([raw, Buffer.from("/scanned.txt")]).toString("hex")],
           ["edit", rawFile.toString("hex")],

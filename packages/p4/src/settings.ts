@@ -158,6 +158,19 @@ export async function resolveVariable(
   return (await sources(resolve(cwd), env, registry)).select(name)?.[0];
 }
 
+/** The charset that P4 finds itself when none is given, as `resolveSettings` does. */
+export async function inheritedCharset({
+  port,
+  cwd = process.cwd(),
+  env = process.env,
+}: Pick<ConnectionSettings, "port" | "cwd"> & { env?: Env }): Promise<string | undefined> {
+  const { select } = await sources(resolve(cwd), env);
+  const found = select("P4CHARSET");
+  if (found === null) return undefined;
+  const server = port || select("P4PORT")?.[0] || "perforce:1666";
+  return (found ?? select(`P4_${server}_CHARSET`))?.[0];
+}
+
 export async function resolveSettings({
   explicit = {},
   cwd = process.cwd(),

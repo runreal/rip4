@@ -21,6 +21,10 @@ export interface HostSettings {
   charset?: string;
   host?: string;
   cwd?: string;
+  /** The Windows code page of names, on a non-Unicode server. */
+  codePage?: string;
+  /** The Windows code page that P4API opens files in, unless a charset is set. */
+  systemCodePage?: string;
 }
 export interface Task {
   command: string;

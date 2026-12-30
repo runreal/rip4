@@ -1,6 +1,13 @@
 // Private, versioned binary framing. Control metadata is UTF-8 JSON; vendor
 // output records and prompt replies remain bytes, with no JSON/base64 copy.
-import { setField, type CommandArg, type Output, type TaggedRecord } from "@rip4/p4";
+import {
+  decodeField,
+  setField,
+  type CodePage,
+  type CommandArg,
+  type Output,
+  type TaggedRecord,
+} from "@rip4/p4";
 
 export const VERSION = 3;
 export const MAX_BODY = 16 * 1024 * 1024;
@@ -97,8 +104,6 @@ export function unpackArgs(value: unknown): CommandArg[] {
   });
 }
 
-const lossy = new TextDecoder();
-
 function isAscii(buf: Buffer, start: number, end: number): boolean {
   for (let i = start; i < end; i++) {
     if (buf[i]! >= 0x80) return false;
@@ -106,7 +111,7 @@ function isAscii(buf: Buffer, start: number, end: number): boolean {
   return true;
 }
 
-export function* outputs(body: Buffer): Generator<Output> {
+export function* outputs(body: Buffer, page?: CodePage): Generator<Output> {
   let at = 0;
   const len = body.length;
   const u32 = () => {
@@ -127,6 +132,8 @@ export function* outputs(body: Buffer): Generator<Output> {
     at += size;
     return data;
   };
+  // The `data` field of `p4 -G`: a message that starts with a path spells it as records do.
+  const message = (data: Uint8Array) => decodeField("data", data, page).text;
   while (at < len) {
     const kind = body[at++];
     switch (kind) {
@@ -152,14 +159,14 @@ export function* outputs(body: Buffer): Generator<Output> {
           if (isAscii(body, vStart, vEnd)) {
             record[key] = body.toString("latin1", vStart, vEnd);
           } else {
-            setField(record, key, body.subarray(vStart, vEnd));
+            setField(record, key, body.subarray(vStart, vEnd), page);
           }
         }
         yield { kind: "stat", record };
         break;
       }
       case 2:
-        yield { kind: "info", level: u32(), text: lossy.decode(bytes()) };
+        yield { kind: "info", level: u32(), text: message(bytes()) };
         break;
       case 3: {
         const severity = u32(),
@@ -173,7 +180,7 @@ export function* outputs(body: Buffer): Generator<Output> {
           generic,
           ...(ids[0] ? { id: ids[0] } : {}),
           ...(ids.length > 1 ? { ids: Object.freeze(ids) } : {}),
-          text: lossy.decode(bytes()).replace(/\r?\n$/, ""),
+          text: message(bytes()).replace(/\r?\n$/, ""),
         };
         break;
       }
@@ -186,7 +193,7 @@ export function* outputs(body: Buffer): Generator<Output> {
         const done = u64(),
           total = u64(),
           finished = u32() !== 0,
-          description = lossy.decode(bytes());
+          description = message(bytes());
         yield { kind: "progress", unit, done, ...(total ? { total } : {}), finished, description };
         break;
       }

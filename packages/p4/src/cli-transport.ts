@@ -4,6 +4,15 @@
 //
 // Only node: APIs are used so the library runs unchanged under Bun and Node.
 import { spawn } from "node:child_process";
+import {
+  connectionCodePage,
+  encodeArgument,
+  isAscii,
+  needsCodePage,
+  UnicodeModes,
+  type CodePage,
+} from "./code-page.ts";
+import { inheritedCharset } from "./settings.ts";
 import { encodeMarshal, MarshalDecoder, type MarshalRecord } from "./marshal.ts";
 import {
   rawBytes,
@@ -23,7 +32,7 @@ export interface CliTransportOptions extends ConnectionSettings {
   executable?: string;
 }
 
-function toOutput(record: MarshalRecord): Output {
+function toOutput(record: MarshalRecord, page: CodePage | undefined): Output {
   const code = record.fields.code;
   switch (code) {
     case "stat": {
@@ -32,7 +41,7 @@ function toOutput(record: MarshalRecord): Output {
       for (const key of Object.keys(record.fields)) {
         if (key === "code") continue;
         const bytes = rawBytes(record.fields, key);
-        if (bytes) setField(fields, key, bytes);
+        if (bytes) setField(fields, key, bytes, page);
         else fields[key] = record.fields[key]!;
       }
       return { kind: "stat", record: fields };
@@ -62,21 +71,82 @@ export class CliTransport implements Transport {
   readonly kind = "cli";
   readonly persistent = false;
 
+  /** Whether each server is in Unicode mode, shared with every `with` of this transport. */
+  private unicode = new UnicodeModes();
+  /** The charset that P4 finds in its own settings, by server and folder. */
+  private charsets = new Map<string, Promise<string | undefined>>();
+
   constructor(private readonly options: CliTransportOptions = {}) {}
 
   with(settings: ConnectionSettings): CliTransport {
-    return new CliTransport({ ...this.options, ...settings });
+    const next = new CliTransport({ ...this.options, ...settings });
+    // Another environment can name another server.
+    if (!("env" in settings)) {
+      next.unicode = this.unicode;
+      next.charsets = this.charsets;
+    }
+    return next;
   }
 
-  async *run(
+  private inheritedCharset(cwd: string | undefined): Promise<string | undefined> {
+    const key = JSON.stringify([this.options.port, cwd]);
+    let charset = this.charsets.get(key);
+    if (!charset) {
+      const { port, env } = this.options;
+      charset = inheritedCharset({
+        ...(port ? { port } : {}),
+        ...(cwd ? { cwd } : {}),
+        ...(env ? { env } : {}),
+      }).catch(() => undefined);
+      this.charsets.set(key, charset);
+    }
+    return charset;
+  }
+
+  /** Costs one more p4 process per server, so it is only asked about text that is not ASCII. */
+  private codePage(cwd: string | undefined, signal?: AbortSignal): Promise<CodePage | undefined> {
+    return connectionCodePage(this.options.charset, () =>
+      this.unicode
+        .get(this.options.port || `cwd:${cwd ?? ""}`, "", signal, (shared) => {
+          const { client: _client, ...options } = this.options;
+          return new CliTransport(options).execute("info", ["-s"], {
+            ...(cwd ? { cwd } : {}),
+            signal: shared,
+          });
+        })
+        .catch(() => {
+          signal?.throwIfAborted();
+          return undefined;
+        }),
+    );
+  }
+
+  run(command: string, args: readonly CommandArg[], run: RunOptions = {}): AsyncGenerator<Output> {
+    return this.execute(command, args, run, () =>
+      this.codePage(run.cwd ?? this.options.cwd, run.signal),
+    );
+  }
+
+  private async *execute(
     command: string,
     args: readonly CommandArg[],
-    run: RunOptions = {},
+    run: RunOptions,
+    findPage?: () => Promise<CodePage | undefined>,
   ): AsyncGenerator<Output> {
     run.signal?.throwIfAborted();
     if (run.onPrompt || run.onMerge)
       throw new Error("CLI transport does not expose Perforce prompts or manual merges");
     const { executable = "p4", port, user, client, charset, host, cwd, env } = this.options;
+    // Only these are encoded here; Windows converts the arguments of a process.
+    const listed = args.some((arg) => typeof arg !== "string") ? args : [];
+    let page: CodePage | undefined;
+    if (
+      needsCodePage(run.input ?? {}) ||
+      listed.some((arg) => typeof arg === "string" && /[^\0-\x7f]/.test(arg))
+    ) {
+      page = await findPage?.();
+      findPage = undefined;
+    }
     const argv = ["-G", `-zprog=${PROG_NAME}`, `-zversion=${PROG_VERSION}`];
     if (port) argv.push("-p", port);
     if (user) argv.push("-u", user);
@@ -85,8 +155,19 @@ export class CliTransport implements Transport {
     if (host) argv.push("-H", host);
     // Node spawn accepts only text. For byte argv use p4's own argument list
     // parser on stdin, preserving the original bytes as line-delimited data.
-    const firstRaw = args.findIndex((arg) => typeof arg !== "string");
-    let input: Uint8Array | undefined = run.input ? encodeMarshal(run.input) : undefined;
+    let firstRaw = args.findIndex((arg) => typeof arg !== "string");
+    let input: Uint8Array | undefined = run.input ? encodeMarshal(run.input, page) : undefined;
+    // Windows hands p4.exe its arguments in the code page, also when the charset is
+    // UTF-8, so names go through that list too when it can hold them.
+    if (process.platform === "win32" && !input && firstRaw < 0) {
+      const wide = args.findIndex((arg) => /[^\0-\x7f]/.test(arg as string));
+      if (
+        wide >= 0 &&
+        args.slice(wide).every((arg) => /^[^\0\r\n]+$/.test(arg as string)) &&
+        /^utf8/i.test(charset || (await this.inheritedCharset(run.cwd ?? cwd)) || "")
+      )
+        firstRaw = wide;
+    }
     if (firstRaw < 0) {
       argv.push(command, ...(args as readonly string[]));
     } else {
@@ -94,7 +175,7 @@ export class CliTransport implements Transport {
       const prefix = args.slice(0, firstRaw) as string[];
       const suffix = args.slice(firstRaw);
       const parts = suffix.map((arg) => {
-        const bytes = typeof arg === "string" ? Buffer.from(arg, "utf8") : Buffer.from(arg);
+        const bytes = Buffer.from(typeof arg === "string" ? encodeArgument(arg, page) : arg);
         if (bytes.length === 0 || bytes.includes(0) || bytes.includes(10) || bytes.includes(13))
           throw new Error("CLI raw arguments cannot be empty or contain NUL or line breaks");
         return Buffer.concat([bytes, Buffer.from("\n")]);
@@ -131,14 +212,18 @@ export class CliTransport implements Transport {
     if (run.signal?.aborted) abort();
     let done = false;
     try {
-      const decoder = new MarshalDecoder();
+      const decoder = new MarshalDecoder(page);
       let emitted = false;
       for await (const chunk of child.stdout) {
         run.signal?.throwIfAborted();
+        if (findPage && !isAscii(chunk as Buffer)) {
+          decoder.page = page = await findPage();
+          findPage = undefined;
+        }
         for (const record of decoder.push(chunk as Buffer)) {
           run.signal?.throwIfAborted();
           emitted = true;
-          yield toOutput(record);
+          yield toOutput(record, page);
         }
       }
       const code = await finished;
