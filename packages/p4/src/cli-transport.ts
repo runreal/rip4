@@ -4,7 +4,13 @@
 //
 // Only node: APIs are used so the library runs unchanged under Bun and Node.
 import { spawn } from "node:child_process";
-import { connectionCodePage, encodeArgument, type CodePage } from "./code-page.ts";
+import {
+  connectionCodePage,
+  encodeArgument,
+  isAscii,
+  readUnicodeMode,
+  type CodePage,
+} from "./code-page.ts";
 import { encodeMarshal, MarshalDecoder, type MarshalRecord } from "./marshal.ts";
 import {
   rawBytes,
@@ -63,22 +69,63 @@ export class CliTransport implements Transport {
   readonly kind = "cli";
   readonly persistent = false;
 
+  /** Whether each server is in Unicode mode, shared with every `with` of this transport. */
+  private unicode = new Map<string, boolean>();
+
   constructor(private readonly options: CliTransportOptions = {}) {}
 
   with(settings: ConnectionSettings): CliTransport {
-    return new CliTransport({ ...this.options, ...settings });
+    const next = new CliTransport({ ...this.options, ...settings });
+    // Another environment can name another server.
+    if (!("env" in settings)) next.unicode = this.unicode;
+    return next;
   }
 
-  async *run(
+  /** Costs one more p4 process per server, so it is only asked about text that is not ASCII. */
+  private codePage(cwd: string | undefined, signal?: AbortSignal): Promise<CodePage | undefined> {
+    const key = this.options.port ?? `cwd:${cwd ?? ""}`;
+    return connectionCodePage(this.options.charset, async () => {
+      let unicode = this.unicode.get(key);
+      if (unicode !== undefined) return unicode;
+      const { client: _client, ...options } = this.options;
+      unicode = await readUnicodeMode(
+        new CliTransport(options).execute("info", ["-s"], {
+          ...(cwd ? { cwd } : {}),
+          ...(signal ? { signal } : {}),
+        }),
+      ).catch(() => undefined);
+      signal?.throwIfAborted();
+      if (unicode !== undefined) this.unicode.set(key, unicode);
+      return unicode;
+    });
+  }
+
+  run(command: string, args: readonly CommandArg[], run: RunOptions = {}): AsyncGenerator<Output> {
+    return this.execute(command, args, run, () =>
+      this.codePage(run.cwd ?? this.options.cwd, run.signal),
+    );
+  }
+
+  private async *execute(
     command: string,
     args: readonly CommandArg[],
-    run: RunOptions = {},
+    run: RunOptions,
+    findPage?: () => Promise<CodePage | undefined>,
   ): AsyncGenerator<Output> {
     run.signal?.throwIfAborted();
     if (run.onPrompt || run.onMerge)
       throw new Error("CLI transport does not expose Perforce prompts or manual merges");
     const { executable = "p4", port, user, client, charset, host, cwd, env } = this.options;
-    const page = connectionCodePage({ charset, env });
+    // Only these are encoded here; Windows converts the arguments of a process.
+    const encoded = [
+      ...Object.values(run.input ?? {}),
+      ...(args.some((arg) => typeof arg !== "string") ? args : []),
+    ];
+    let page: CodePage | undefined;
+    if (encoded.some((text) => typeof text === "string" && /[^\0-\x7f]/.test(text))) {
+      page = await findPage?.();
+      findPage = undefined;
+    }
     const argv = ["-G", `-zprog=${PROG_NAME}`, `-zversion=${PROG_VERSION}`];
     if (port) argv.push("-p", port);
     if (user) argv.push("-u", user);
@@ -89,9 +136,9 @@ export class CliTransport implements Transport {
     // parser on stdin, preserving the original bytes as line-delimited data.
     let firstRaw = args.findIndex((arg) => typeof arg !== "string");
     let input: Uint8Array | undefined = run.input ? encodeMarshal(run.input, page) : undefined;
-    // Windows hands p4.exe its arguments in the code page, also when P4CHARSET is
+    // Windows hands p4.exe its arguments in the code page, also when the charset is
     // UTF-8, so names go through that list too when it can hold them.
-    if (process.platform === "win32" && !page && !input && firstRaw < 0) {
+    if (process.platform === "win32" && /^utf8/i.test(charset ?? "") && !input && firstRaw < 0) {
       const wide = args.findIndex((arg) => /[^\0-\x7f]/.test(arg as string));
       if (wide >= 0 && args.slice(wide).every((arg) => /^[^\0\r\n]+$/.test(arg as string)))
         firstRaw = wide;
@@ -144,6 +191,10 @@ export class CliTransport implements Transport {
       let emitted = false;
       for await (const chunk of child.stdout) {
         run.signal?.throwIfAborted();
+        if (findPage && !isAscii(chunk as Buffer)) {
+          decoder.page = page = await findPage();
+          findPage = undefined;
+        }
         for (const record of decoder.push(chunk as Buffer)) {
           run.signal?.throwIfAborted();
           emitted = true;

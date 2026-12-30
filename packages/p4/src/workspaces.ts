@@ -145,6 +145,7 @@ export async function saveWorkspace(
     const name = key.replace(/\d+$/, "");
     if (!fields.has(name) || ["Update", "Access"].includes(name)) continue;
     if (name === "StreamAtChange" && draft.stream !== basis.stream) continue;
+    if (name === "Description" && draft.description !== undefined) continue;
     if (rawBytes(basis.fields as TaggedRecord, key))
       throw new Error(
         `The server returned non-UTF-8 bytes in ${name}; use stock p4 to preserve this form`,

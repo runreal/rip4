@@ -19,7 +19,8 @@ export type MarshalRecord = {
 /** Incremental decoder: push chunks, receive complete records. */
 export class MarshalDecoder {
   private buffer: Uint8Array = new Uint8Array(0);
-  private readonly page: CodePage | undefined;
+  /** May be set later: it only matters for values that are not ASCII. */
+  page: CodePage | undefined;
 
   constructor(page?: CodePage) {
     this.page = page;

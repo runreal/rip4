@@ -4,7 +4,11 @@ export {
   connectionCodePage,
   decodeText,
   encodeArgument,
+  decodeField,
   encodeField,
+  isAscii,
+  readUnicodeMode,
+  systemCodePage,
   windowsCodePage,
   type CodePage,
 } from "./code-page.ts";

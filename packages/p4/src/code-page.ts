@@ -3,74 +3,145 @@
 // `é` on disk is the byte E9 to the server, not UTF-8.
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import type { Output } from "./transport.ts";
 
 export interface CodePage {
+  /** Its Windows number, such as 1252. */
+  readonly number: number;
   /** Undefined when the bytes are not valid in this code page. */
   decode(bytes: Uint8Array): string | undefined;
   /** Undefined when a character does not exist in this code page. */
   encode(text: string): Uint8Array | undefined;
 }
 
-const ENCODINGS: Readonly<Record<number, string>> = {
-  874: "windows-874",
+const DOUBLE_BYTE: Readonly<Record<number, string>> = {
   932: "shift_jis",
   936: "gbk",
   949: "euc-kr",
   950: "big5",
-  ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [1250 + i, `windows-${1250 + i}`])),
 };
+const singleByte = (number: number) =>
+  number === 874 || (number >= 1250 && number <= 1258) ? `windows-${number}` : undefined;
 
-/** Double-byte codes that decode like another code, which is the one Windows writes. */
-function isDuplicate(codePage: number, lead: number, trail: number): boolean {
-  if (codePage === 932) return lead === 0xed || lead === 0xee;
-  if (codePage === 950) return lead < 0xa1 || (lead === 0xa2 && (trail === 0xcc || trail === 0xce));
-  return false;
+type Add = (character: string, ...code: number[]) => void;
+
+/**
+ * Whether Windows reads this double-byte code as the platform's decoder does, and
+ * writes the character back as the same code (compared with MultiByteToWideChar and
+ * WideCharToMultiByte). Names with an excluded code keep their exact bytes.
+ */
+function isShared(number: number, lead: number, trail: number): boolean {
+  const code = lead * 256 + trail;
+  // NEC's copies of the IBM characters, which Windows writes at FAxx.
+  if (number === 932) return lead !== 0xed && lead !== 0xee;
+  // GB 18030 characters that Windows leaves private.
+  if (number === 936)
+    return !(
+      lead === 0xfe ||
+      code === 0xa2e3 ||
+      code === 0xa3a0 ||
+      (code >= 0xa6d9 && code <= 0xa6f3) ||
+      code === 0xa8bc ||
+      code === 0xa8bf ||
+      (code >= 0xa989 && code <= 0xa995)
+    );
+  // Second codes of box drawings and numerals.
+  if (number === 950)
+    return !((code >= 0xa2a4 && code <= 0xa2a7) || code === 0xa2cc || code === 0xa2ce);
+  return true;
 }
+
+/** Unified Hangul Code: the syllables that EUC-KR lacks fill the codes around it, in order. */
+function addHangul(add: Add, known: { has(character: string): boolean }): void {
+  const missing: string[] = [];
+  for (let code = 0xac00; code <= 0xd7a3; code++) {
+    const character = String.fromCharCode(code);
+    if (!known.has(character)) missing.push(character);
+  }
+  let at = 0;
+  for (let lead = 0x81; lead <= 0xc6; lead++)
+    for (let trail = 0x41; trail <= (lead <= 0xa0 ? 0xfe : 0xa0); trail++) {
+      if ((trail > 0x5a && trail < 0x61) || (trail > 0x7a && trail < 0x81)) continue;
+      if (at < missing.length) add(missing[at++]!, lead, trail);
+    }
+  add("€", 0xa2, 0xe6);
+  add("®", 0xa2, 0xe7);
+}
+
+function buildTables(number: number, label: string) {
+  const decoder = new TextDecoder(label, { fatal: true });
+  const characters = new Map<number, string>();
+  const codes = new Map<string, readonly number[]>();
+  const add: Add = (character, ...code) => {
+    characters.set(code.length === 1 ? code[0]! : code[0]! * 256 + code[1]!, character);
+    // Of two codes for one character, Windows writes the first.
+    if (!codes.has(character)) codes.set(character, code);
+  };
+  const addDecoded = (...code: number[]) => {
+    try {
+      const text = decoder.decode(Uint8Array.from(code));
+      if ([...text].length === 1 && !/[\ue000-\uf8ff]/.test(text)) add(text, ...code);
+    } catch {
+      // Not a character in this code page.
+    }
+  };
+  for (let byte = 0; byte < 0x80; byte++) add(String.fromCharCode(byte), byte);
+  if (!DOUBLE_BYTE[number]) {
+    for (let byte = 0x80; byte < 0x100; byte++) addDecoded(byte);
+    return { characters, codes };
+  }
+  if (number === 932) for (let byte = 0xa1; byte < 0xe0; byte++) addDecoded(byte);
+  if (number === 936) add("€", 0x80);
+  for (let lead = 0x81; lead < 0xff; lead++)
+    for (let trail = 0x40; trail < 0xff; trail++)
+      if (isShared(number, lead, trail)) addDecoded(lead, trail);
+  if (number === 949) addHangul(add, codes);
+  return { characters, codes };
+}
+
+const pages = new Map<number, CodePage | undefined>();
 
 /** The code page with this Windows number, or undefined for UTF-8 and unknown ones. */
 export function windowsCodePage(number: number): CodePage | undefined {
-  const label = ENCODINGS[number];
-  if (!label) return undefined;
-  const decoder = new TextDecoder(label, { fatal: true });
-  const decode = (bytes: Uint8Array) => {
-    try {
-      return decoder.decode(bytes);
-    } catch {
-      return undefined;
-    }
-  };
-  let table: Map<string, readonly number[]> | undefined;
-  // The platform only encodes UTF-8, so the reverse table comes from the decoder.
-  const build = () => {
-    const codes = new Map<string, readonly number[]>();
-    const add = (...code: number[]) => {
-      const text = decode(Uint8Array.from(code));
-      if (text !== undefined && [...text].length === 1 && !codes.has(text)) codes.set(text, code);
-    };
-    for (let byte = 0; byte < 256; byte++) add(byte);
-    if (number < 1000 && number !== 874)
-      for (let lead = 0x81; lead < 0xff; lead++)
-        for (let trail = 0x40; trail < 0xff; trail++)
-          if (!isDuplicate(number, lead, trail)) add(lead, trail);
-    return codes;
-  };
-  return {
-    decode,
+  if (pages.has(number)) return pages.get(number);
+  const label = DOUBLE_BYTE[number] ?? singleByte(number);
+  // Built on first use: most connections only ever see ASCII.
+  let tables: ReturnType<typeof buildTables> | undefined;
+  const load = () => (tables ??= buildTables(number, label!));
+  const page: CodePage = {
+    number,
+    decode(bytes) {
+      const { characters } = load();
+      let text = "";
+      for (let at = 0; at < bytes.length; at++) {
+        const byte = bytes[at]!;
+        let character = characters.get(byte);
+        if (character === undefined && at + 1 < bytes.length)
+          character = characters.get(byte * 256 + bytes[++at]!);
+        if (character === undefined) return undefined;
+        text += character;
+      }
+      return text;
+    },
     encode(text) {
-      table ??= build();
+      const { codes } = load();
       const bytes: number[] = [];
       for (const character of text) {
-        const code = table.get(character);
+        const code = codes.get(character);
         if (!code) return undefined;
         bytes.push(...code);
       }
       return Uint8Array.from(bytes);
     },
   };
+  pages.set(number, label ? page : undefined);
+  return pages.get(number);
 }
 
 let system: { page: CodePage | undefined } | undefined;
-function systemCodePage(): CodePage | undefined {
+/** The code page of this Windows system; undefined elsewhere and where it is UTF-8. */
+export function systemCodePage(): CodePage | undefined {
+  if (process.platform !== "win32") return undefined;
   if (system) return system.page;
   let output = "";
   try {
@@ -86,30 +157,35 @@ function systemCodePage(): CodePage | undefined {
   return system.page;
 }
 
-/** Looks the system's code page up on first use: most connections never need it. */
-const lazySystemPage: CodePage = {
-  decode: (bytes) => systemCodePage()?.decode(bytes),
-  encode: (text) => systemCodePage()?.encode(text),
-};
+/**
+ * The code page of a connection's names. Only a non-Unicode server uses it, and
+ * a charset setting cannot tell: an unset one may come from P4CONFIG, or be
+ * chosen by P4 for a Unicode server. `isUnicode` asks the server.
+ */
+export async function connectionCodePage(
+  charset: string | undefined,
+  isUnicode: () => Promise<boolean | undefined>,
+): Promise<CodePage | undefined> {
+  // A non-Unicode server refuses clients that name another charset.
+  if (charset && !/^(?:none|auto)$/i.test(charset)) return undefined;
+  const page = systemCodePage();
+  return page && (await isUnicode()) === false ? page : undefined;
+}
 
-/** The code page P4 uses for this connection's names; undefined when they are UTF-8. */
-export function connectionCodePage({
-  charset,
-  env = process.env,
-}: {
-  charset?: string | undefined;
-  env?: Readonly<Record<string, string | undefined>> | undefined;
-}): CodePage | undefined {
-  if (process.platform !== "win32" || /^utf/i.test(charset || env.P4CHARSET || ""))
-    return undefined;
-  return lazySystemPage;
+/** Reads the reply to `info -s`; undefined when the server did not give one. */
+export async function readUnicodeMode(info: AsyncIterable<Output>): Promise<boolean | undefined> {
+  let unicode: boolean | undefined;
+  for await (const output of info)
+    if (output.kind === "stat" && output.record.serverVersion !== undefined)
+      unicode = output.record.unicode === "enabled";
+  return unicode;
 }
 
 const strict = new TextDecoder("utf-8", { fatal: true });
 const lossy = new TextDecoder("utf-8");
 const encoder = new TextEncoder();
 
-/** Messages and descriptions: other clients write them as UTF-8, stock Windows ones do not. */
+/** Free text: other clients write it as UTF-8, stock Windows ones do not. */
 export function decodeText(bytes: Uint8Array, page?: CodePage): string {
   try {
     return strict.decode(bytes);
@@ -119,11 +195,16 @@ export function decodeText(bytes: Uint8Array, page?: CodePage): string {
 }
 
 /** Depot, client and local paths, also as view lines. */
-const PATH = /^[-+&"]*(?:\/\/[^\s/]|[A-Za-z]:[\\/]|\\\\[^\s\\])/;
-const isPath = (key: string, start: string) => !/^desc/i.test(key) && PATH.test(start);
+const PATH = /^[-+&"]*(?:\/\/[^ \t\r\n/]|[A-Za-z]:[\\/]|\\\\[^ \t\r\n\\])/;
+/** Names that P4 also takes as arguments and settings, in forms and in tagged output. */
+const NAME =
+  /^(?:client(?:name|root|host|stream)?|user(?:name|s)?|owners?|host|root|altroots|(?:base)?stream|parent|view|files|paths|remapped|ignored|label|branch|depot|(?:sub)?groups?|other(?:open|lock))\d*$/i;
+const isName = (key: string, start: string) =>
+  !/^desc/i.test(key) && (NAME.test(key) || PATH.test(start));
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) =>
   a.length === b.length && a.every((byte, i) => byte === b[i]);
+export const isAscii = (bytes: Uint8Array) => bytes.every((byte) => byte < 0x80);
 
 /** One value of a record. `exact` says that `encodeField` gives the same bytes back. */
 export function decodeField(
@@ -131,32 +212,25 @@ export function decodeField(
   bytes: Uint8Array,
   page?: CodePage,
 ): { text: string; exact: boolean } {
-  // Paths never go through UTF-8 here: one that happens to be valid UTF-8 still
-  // has its code page name on disk.
-  if (
-    page &&
-    bytes.some((byte) => byte >= 0x80) &&
-    isPath(key, String.fromCharCode(...bytes.subarray(0, 8)))
-  ) {
+  // Names never go through UTF-8 here: one that happens to be valid UTF-8 still
+  // has its code page spelling on disk.
+  const named =
+    page && !isAscii(bytes) && isName(key, String.fromCharCode(...bytes.subarray(0, 8)));
+  if (named) {
     const text = page.decode(bytes);
     const back = text === undefined ? undefined : page.encode(text);
     if (text !== undefined && back && sameBytes(back, bytes)) return { text, exact: true };
-    try {
-      return { text: strict.decode(bytes), exact: false };
-    } catch {
-      return { text: lossy.decode(bytes), exact: false };
-    }
   }
   try {
-    return { text: strict.decode(bytes), exact: true };
+    return { text: strict.decode(bytes), exact: !named };
   } catch {
-    return { text: decodeText(bytes, page), exact: false };
+    return { text: named ? lossy.decode(bytes) : decodeText(bytes, page), exact: false };
   }
 }
 
 /** One value of a form. */
 export const encodeField = (key: string, text: string, page?: CodePage): Uint8Array =>
-  (isPath(key, text) ? page?.encode(text) : undefined) ?? encoder.encode(text);
+  (isName(key, text) ? page?.encode(text) : undefined) ?? encoder.encode(text);
 
 /** A command argument, which p4.exe also reads in the code page. */
 export const encodeArgument = (text: string, page?: CodePage): Uint8Array =>

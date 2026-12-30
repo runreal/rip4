@@ -5,7 +5,7 @@ import { LabServer, seed } from "@rip4/testkit";
 import {
   P4,
   CliTransport,
-  connectionCodePage,
+  systemCodePage,
   encodeArgument,
   fileArgument,
   fileHistory,
@@ -27,7 +27,7 @@ import {
 const sentBytes = (file: FileIdentity) => {
   const sent = fileArgument(file);
   return Buffer.from(
-    typeof sent === "string" ? encodeArgument(sent, connectionCodePage({ env: {} })) : sent,
+    typeof sent === "string" ? encodeArgument(sent, systemCodePage()) : sent,
   ).toString("hex");
 };
 const utf16 = (value: string) =>

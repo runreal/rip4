@@ -3,6 +3,8 @@ import { hostCommand as defaultHostCommand } from "./executable.ts";
 import {
   connectionCodePage,
   laneFor,
+  readUnicodeMode,
+  type CodePage,
   type CommandArg,
   type ConnectionSettings,
   type MergeFiles,
@@ -224,6 +226,8 @@ interface Shared {
   closed: boolean;
   env?: ConnectionSettings["env"];
   libraryPath?: string | undefined;
+  /** Whether each server is in Unicode mode. */
+  unicode: Map<string, boolean>;
 }
 export class SidecarTransport implements Transport {
   readonly kind = "p4api-sidecar";
@@ -242,7 +246,7 @@ export class SidecarTransport implements Transport {
     const command = hostCommand ?? defaultHostCommand();
     return new SidecarTransport(
       settings,
-      { command, closed: false, env: settings.env, libraryPath },
+      { command, closed: false, env: settings.env, libraryPath, unicode: new Map() },
       true,
     );
   }
@@ -274,6 +278,35 @@ export class SidecarTransport implements Transport {
     args: readonly CommandArg[],
     options: RunOptions = {},
   ): AsyncGenerator<Output> {
+    const { port, charset } = this.settings;
+    const cwd = options.cwd ?? this.settings.cwd;
+    const lane = options.lane ?? laneFor(command);
+    // Asked before the first command: a lane cannot run another one while records wait.
+    const page = await connectionCodePage(charset, async () => {
+      const { unicode } = this.shared;
+      const key = port ?? `cwd:${cwd ?? ""}`;
+      if (!unicode.has(key)) {
+        const { client: _client, ...settings } = this.settings;
+        const { signal } = options;
+        const info = new SidecarTransport(settings, this.shared, false).execute("info", ["-s"], {
+          lane,
+          ...(cwd ? { cwd } : {}),
+          ...(signal ? { signal } : {}),
+        });
+        const mode = await readUnicodeMode(info);
+        if (mode !== undefined) unicode.set(key, mode);
+      }
+      return unicode.get(key);
+    });
+    yield* this.execute(command, args, options, page);
+  }
+
+  private async *execute(
+    command: string,
+    args: readonly CommandArg[],
+    options: RunOptions,
+    page?: CodePage,
+  ): AsyncGenerator<Output> {
     options.signal?.throwIfAborted();
     if (this.shared.closed) throw new Error("rip4 session transport is closed");
     // Only connection fields cross the wire; the environment went to the host at spawn.
@@ -282,7 +315,7 @@ export class SidecarTransport implements Transport {
       const value = key === "cwd" ? (options.cwd ?? this.settings.cwd) : this.settings[key];
       if (value !== undefined) settings[key] = value;
     }
-    const page = connectionCodePage({ charset: settings.charset, env: this.shared.env });
+    if (page) settings.codePage = String(page.number);
     const body = json({
       command,
       args: packArgs(args),

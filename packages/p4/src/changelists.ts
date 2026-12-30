@@ -8,7 +8,7 @@ import {
   type OpenedFile,
 } from "./records.ts";
 import { parse } from "./schema.ts";
-import { Severity, rawBytes, setField, type CommandArg, type TaggedRecord } from "./transport.ts";
+import { Severity, rawBytes, type CommandArg, type TaggedRecord } from "./transport.ts";
 
 export type ChangeNumber = number | "default";
 export function changeArg(change: ChangeNumber): string {
@@ -129,14 +129,12 @@ export async function editChange(p4: P4, change: number, description: string) {
     throw new Error("Only an existing pending changelist can be edited");
   const form: TaggedRecord = Object.create(null);
   for (const [key, value] of Object.entries(basis)) {
-    const exact = rawBytes(basis, key);
-    if (exact) setField(form, key, exact);
-    else form[key] = value;
+    // The transport form writer uses text fields. Never round-trip lossy data.
+    if (key !== "Description" && rawBytes(basis, key))
+      throw new Error("Use stock p4 to edit this changelist without losing non-UTF-8 fields");
+    form[key] = value;
   }
   form.Description = description;
-  // The transport form writer uses text fields. Never round-trip lossy data.
-  if (Object.keys(form).some((key) => key !== "Description" && rawBytes(form, key)))
-    throw new Error("Use stock p4 to edit this changelist without losing non-UTF-8 fields");
   const result = await p4.run("change", ["-i"], { input: form });
   if (result.warnings.length) throw new P4CommandError("change", ["-i"], result.warnings);
 }

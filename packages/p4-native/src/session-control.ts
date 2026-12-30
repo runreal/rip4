@@ -21,6 +21,8 @@ export interface HostSettings {
   charset?: string;
   host?: string;
   cwd?: string;
+  /** The Windows code page of names, on a non-Unicode server. */
+  codePage?: string;
 }
 export interface Task {
   command: string;

@@ -1,6 +1,8 @@
 import { expect, test } from "vite-plus/test";
 import {
   MarshalDecoder,
+  connectionCodePage,
+  decodeField,
   encodeField,
   encodeMarshal,
   rawBytes,
@@ -28,8 +30,9 @@ test.each([
   [874, "ก", [0xa1]],
   [932, "東京∵髙", [0x93, 0x8c, 0x8b, 0x9e, 0x81, 0xe6, 0xfb, 0xfc]],
   [936, "中文€", [0xd6, 0xd0, 0xce, 0xc4, 0x80]],
-  [949, "한글", [0xc7, 0xd1, 0xb1, 0xdb]],
-  [950, "十中", [0xa4, 0x51, 0xa4, 0xa4]],
+  // The second is in the Unified Hangul Code only.
+  [949, "한똠힣", [0xc7, 0xd1, 0x8c, 0x63, 0xc6, 0x52]],
+  [950, "十中═", [0xa4, 0x51, 0xa4, 0xa4, 0xf9, 0xf9]],
   [1251, "Пр", [0xcf, 0xf0]],
   [1252, "€é", [0x80, 0xe9]],
 ])("code page %i encodes %s as Windows does", (number, text, bytes) => {
@@ -65,4 +68,34 @@ test("descriptions stay UTF-8, and other text keeps its exact bytes", () => {
 test("a form survives the marshal codec", () => {
   const form = { Description: "é", Files0: "//depot/é.txt" };
   expect(new MarshalDecoder(page).push(encodeMarshal(form, page))[0]!.fields).toEqual(form);
+});
+
+test("names and settings use the code page in forms and in output", () => {
+  for (const key of ["Client", "clientName", "Owner", "user", "View0", "otherOpen0"]) {
+    expect(field(key, latin("büro"))).toEqual({ text: "büro", raw: undefined });
+    expect(encodeField(key, "büro", page)).toEqual(latin("büro"));
+  }
+  expect(encodeField("Description", "büro", page)).toEqual(utf8("büro"));
+});
+
+test("a message that starts with a path spells it as records do", () => {
+  const text = (bytes: Uint8Array) => decodeField("data", bytes, page).text;
+  expect(text(utf8("//depot/ö.txt - not opened"))).toBe("//depot/Ã¶.txt - not opened");
+  expect(text(latin("Größe"))).toBe("Größe");
+});
+
+test("a name that the code page cannot hold keeps its exact bytes", () => {
+  const record: TaggedRecord = Object.create(null);
+  const bytes = utf8("//depot/語.txt");
+  setField(record, "Files0", bytes, windowsCodePage(932));
+  expect(record.Files0).toBe("//depot/語.txt");
+  expect(rawBytes(record, "Files0")).toEqual(bytes);
+});
+
+test("an explicit charset is never asked about or given a code page", async () => {
+  const ask = () => Promise.reject(new Error("asked"));
+  for (const charset of ["utf8", "utf8-bom", "winansi", "shiftjis"])
+    expect(await connectionCodePage(charset, ask)).toBeUndefined();
+  expect(await connectionCodePage(undefined, async () => true)).toBeUndefined();
+  expect(await connectionCodePage(undefined, async () => undefined)).toBeUndefined();
 });

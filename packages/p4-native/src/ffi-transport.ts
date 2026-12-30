@@ -8,9 +8,9 @@ import { compiled, defaultLibraryPath } from "./executable.ts";
 import {
   PROG_NAME,
   PROG_VERSION,
-  connectionCodePage,
   decodeText,
   encodeArgument,
+  windowsCodePage,
   type CodePage,
   type CommandArg,
   type MergeFiles,
@@ -49,8 +49,6 @@ const POLL_BYTES = 256 * 1024;
 const MAX_EVENT = 16 * 1024 * 1024;
 /** How long one native wait lasts, and so how late a cancel can be noticed. */
 const POLL_MS = 25;
-
-const decoder = new TextDecoder();
 
 /** ffi-rs keeps its open libraries by name, in one table for the whole process. */
 const LIBRARY = "rip4_p4x";
@@ -145,6 +143,8 @@ function packed(items: readonly CommandArg[], page?: CodePage): Buffer {
   return data;
 }
 
+const pageOf = ({ codePage }: HostSettings) =>
+  codePage ? windowsCodePage(Number(codePage)) : undefined;
 const cstring = (text: string, page?: CodePage) => packed([text], page);
 
 function readPrompt(kind: number, text: string, secret: boolean): NativePrompt | undefined {
@@ -162,12 +162,24 @@ function readPrompt(kind: number, text: string, secret: boolean): NativePrompt |
 export class FfiConnection {
   private handle: JsExternal | undefined;
   private bound: { client?: string; cwd?: string } = {};
+  /** The code page that `bound` and the connect settings were sent in. */
+  private codePage: string | undefined;
   private readonly buffer = Buffer.alloc(POLL_BYTES);
   private readonly meta = Buffer.alloc(EVENT_META);
 
   /** Whether a server connection is open (the next `run` does not connect). */
   get connected(): boolean {
     return this.handle !== undefined;
+  }
+
+  /** Whether it was opened with a user or file location in another encoding. */
+  isStale({ user, host, codePage }: HostSettings, env: NodeJS.ProcessEnv = process.env): boolean {
+    return (
+      codePage !== this.codePage &&
+      [user, host, env.P4TICKETS, env.P4TRUST, env.P4ENVIRO].some(
+        (value) => value && /[^\0-\x7f]/.test(value),
+      )
+    );
   }
 
   /**
@@ -177,6 +189,7 @@ export class FfiConnection {
   connect(options: HostSettings, cancel?: Int32Array, env: NodeJS.ProcessEnv = process.env): void {
     if (this.handle) return;
     const { port, user, client, charset, host, cwd } = options;
+    const page = pageOf(options);
     const settings: string[] = [`prog=${PROG_NAME}`, `version=${PROG_VERSION}`];
     const add = (key: string, value: string | undefined) =>
       value && settings.push(`${key}=${value}`);
@@ -189,7 +202,7 @@ export class FfiConnection {
     add("tickets", env.P4TICKETS);
     add("trust", env.P4TRUST);
     add("enviro", env.P4ENVIRO);
-    const bytes = packed(settings, connectionCodePage({ charset }));
+    const bytes = packed(settings, page);
     const connecting = symbols.p4x_connect_start([bytes, bytes.length]);
     if (isNullPointer(connecting)) throw new Error("P4API connect failed: no thread could start");
     let cancelled = false;
@@ -203,10 +216,11 @@ export class FfiConnection {
     if (isNullPointer(handle)) {
       const end = error.indexOf(0);
       throw new Error(
-        `P4API connect failed: ${decoder.decode(end >= 0 ? error.subarray(0, end) : error)}`,
+        `P4API connect failed: ${decodeText(end >= 0 ? error.subarray(0, end) : error, page)}`,
       );
     }
     this.handle = handle;
+    this.codePage = options.codePage;
     this.bound = { ...(client ? { client } : {}), ...(cwd ? { cwd } : {}) };
   }
 
@@ -236,7 +250,11 @@ export class FfiConnection {
     const { bound } = this;
     const handle = this.handle!;
     const { client, cwd } = options;
-    const page = connectionCodePage(options);
+    const page = pageOf(options);
+    if (options.codePage !== this.codePage) {
+      this.codePage = options.codePage;
+      bound.client = bound.cwd = "";
+    }
     if (client && client !== bound.client) {
       symbols.p4x_set_client([handle, cstring(client, page)]);
       bound.client = client;
@@ -308,7 +326,10 @@ export class FfiConnection {
         }
         case Event.Prompt:
         case Event.Merge: {
-          const text = decodeText(buffer.subarray(0, length), page);
+          const data = buffer.subarray(0, length);
+          // Merge files are local paths, which are never UTF-8 with a code page.
+          const text =
+            (kind === Event.Merge ? page?.decode(data) : undefined) ?? decodeText(data, page);
           buffer = this.buffer;
           const request = readPrompt(kind, text, meta.readUInt32LE(4) !== 0);
           const answer = request && prompt(request);

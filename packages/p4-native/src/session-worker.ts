@@ -94,6 +94,7 @@ port.on("message", (data: Task | { shutdown: true }) => {
   try {
     if (data.reconnect) connection?.reset();
     connection ??= new FfiConnection();
+    if (connection.connected && connection.isStale(data.settings)) connection.reset();
     if (alive() && connection.connected && !answers(connection, data, word)) connection.reset();
     if (alive() && !connection.connected) connect(connection, data);
     if (alive()) {

@@ -5,7 +5,7 @@ import { LabServer } from "@rip4/testkit";
 import {
   CliTransport,
   P4,
-  connectionCodePage,
+  systemCodePage,
   encodeArgument,
   fileArgument,
   fileIdentity,
@@ -28,7 +28,7 @@ const WILDCARDS =
 const sentBytes = (file: FileIdentity) => {
   const sent = fileArgument(file);
   return Buffer.from(
-    typeof sent === "string" ? encodeArgument(sent, connectionCodePage({ env: {} })) : sent,
+    typeof sent === "string" ? encodeArgument(sent, systemCodePage()) : sent,
   ).toString("hex");
 };
 /** Submitted change descriptions under a browser folder, through the shell's history source. */

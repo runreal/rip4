@@ -1,7 +1,7 @@
 // Private, versioned binary framing. Control metadata is UTF-8 JSON; vendor
 // output records and prompt replies remain bytes, with no JSON/base64 copy.
 import {
-  decodeText,
+  decodeField,
   setField,
   type CodePage,
   type CommandArg,
@@ -132,6 +132,8 @@ export function* outputs(body: Buffer, page?: CodePage): Generator<Output> {
     at += size;
     return data;
   };
+  // The `data` field of `p4 -G`: a message that starts with a path spells it as records do.
+  const message = (data: Uint8Array) => decodeField("data", data, page).text;
   while (at < len) {
     const kind = body[at++];
     switch (kind) {
@@ -164,7 +166,7 @@ export function* outputs(body: Buffer, page?: CodePage): Generator<Output> {
         break;
       }
       case 2:
-        yield { kind: "info", level: u32(), text: decodeText(bytes(), page) };
+        yield { kind: "info", level: u32(), text: message(bytes()) };
         break;
       case 3: {
         const severity = u32(),
@@ -178,7 +180,7 @@ export function* outputs(body: Buffer, page?: CodePage): Generator<Output> {
           generic,
           ...(ids[0] ? { id: ids[0] } : {}),
           ...(ids.length > 1 ? { ids: Object.freeze(ids) } : {}),
-          text: decodeText(bytes(), page).replace(/\r?\n$/, ""),
+          text: message(bytes()).replace(/\r?\n$/, ""),
         };
         break;
       }
@@ -191,7 +193,7 @@ export function* outputs(body: Buffer, page?: CodePage): Generator<Output> {
         const done = u64(),
           total = u64(),
           finished = u32() !== 0,
-          description = decodeText(bytes(), page);
+          description = message(bytes());
         yield { kind: "progress", unit, done, ...(total ? { total } : {}), finished, description };
         break;
       }
