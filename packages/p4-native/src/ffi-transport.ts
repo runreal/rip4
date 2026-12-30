@@ -10,6 +10,7 @@ import {
   PROG_VERSION,
   decodeText,
   encodeArgument,
+  encodeArguments,
   windowsCodePage,
   type CodePage,
   type CommandArg,
@@ -253,7 +254,7 @@ export class FfiConnection {
       symbols.p4x_set_cwd([handle, cstring(cwd, pageOf(options.systemCodePage))]);
       bound.cwd = cwd;
     }
-    const packedArgs = packed(args, page);
+    const packedArgs = packed(encodeArguments(command, args, page));
     const input = inputRecord ? encodeForm(inputRecord, page) : Buffer.alloc(0);
     const exec = symbols.p4x_exec_start([
       handle,

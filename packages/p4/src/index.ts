@@ -4,6 +4,7 @@ export {
   connectionCodePage,
   decodeText,
   encodeArgument,
+  encodeArguments,
   decodeField,
   encodeField,
   isAscii,

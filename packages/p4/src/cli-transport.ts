@@ -12,6 +12,7 @@ import {
   UnicodeModes,
   type CodePage,
 } from "./code-page.ts";
+import { inheritedCharset } from "./settings.ts";
 import { encodeMarshal, MarshalDecoder, type MarshalRecord } from "./marshal.ts";
 import {
   rawBytes,
@@ -72,14 +73,34 @@ export class CliTransport implements Transport {
 
   /** Whether each server is in Unicode mode, shared with every `with` of this transport. */
   private unicode = new UnicodeModes();
+  /** The charset that P4 finds in its own settings, by server and folder. */
+  private charsets = new Map<string, Promise<string | undefined>>();
 
   constructor(private readonly options: CliTransportOptions = {}) {}
 
   with(settings: ConnectionSettings): CliTransport {
     const next = new CliTransport({ ...this.options, ...settings });
     // Another environment can name another server.
-    if (!("env" in settings)) next.unicode = this.unicode;
+    if (!("env" in settings)) {
+      next.unicode = this.unicode;
+      next.charsets = this.charsets;
+    }
     return next;
+  }
+
+  private inheritedCharset(cwd: string | undefined): Promise<string | undefined> {
+    const key = JSON.stringify([this.options.port, cwd]);
+    let charset = this.charsets.get(key);
+    if (!charset) {
+      const { port, env } = this.options;
+      charset = inheritedCharset({
+        ...(port ? { port } : {}),
+        ...(cwd ? { cwd } : {}),
+        ...(env ? { env } : {}),
+      }).catch(() => undefined);
+      this.charsets.set(key, charset);
+    }
+    return charset;
   }
 
   /** Costs one more p4 process per server, so it is only asked about text that is not ASCII. */
@@ -138,9 +159,13 @@ export class CliTransport implements Transport {
     let input: Uint8Array | undefined = run.input ? encodeMarshal(run.input, page) : undefined;
     // Windows hands p4.exe its arguments in the code page, also when the charset is
     // UTF-8, so names go through that list too when it can hold them.
-    if (process.platform === "win32" && /^utf8/i.test(charset ?? "") && !input && firstRaw < 0) {
+    if (process.platform === "win32" && !input && firstRaw < 0) {
       const wide = args.findIndex((arg) => /[^\0-\x7f]/.test(arg as string));
-      if (wide >= 0 && args.slice(wide).every((arg) => /^[^\0\r\n]+$/.test(arg as string)))
+      if (
+        wide >= 0 &&
+        args.slice(wide).every((arg) => /^[^\0\r\n]+$/.test(arg as string)) &&
+        /^utf8/i.test(charset || (await this.inheritedCharset(run.cwd ?? cwd)) || "")
+      )
         firstRaw = wide;
     }
     if (firstRaw < 0) {

@@ -3,7 +3,8 @@
 // `Field:` followed by tab-indented lines.
 import { encodeField, type CodePage, type TaggedRecord } from "@rip4/p4";
 
-function formFields(fields: TaggedRecord): [name: string, lines: string[]][] {
+/** Each value of a field is one unit: a list has several, a text may span lines. */
+function formFields(fields: TaggedRecord): [name: string, values: string[]][] {
   const order: string[] = [];
   const values = new Map<string, string[]>();
   for (const [key, value] of Object.entries(fields)) {
@@ -14,27 +15,30 @@ function formFields(fields: TaggedRecord): [name: string, lines: string[]][] {
       order.push(name);
     }
     if (indexed) values.get(name)![Number(indexed[2])] = value;
-    else values.get(name)!.push(...value.replace(/\n$/, "").split("\n"));
+    else values.get(name)!.push(value.replace(/\n$/, ""));
   }
-  return order.map((name) => [name, values.get(name)!.filter((line) => line !== undefined)]);
+  return order.map((name) => [name, values.get(name)!.filter((value) => value !== undefined)]);
 }
 
-export const formatForm = (fields: TaggedRecord): string =>
-  formFields(fields)
-    .map(([name, lines]) => `${name}:\n${lines.map((line) => `\t${line}`).join("\n")}\n`)
-    .join("\n");
+export const formatForm = (fields: TaggedRecord): string => encodeForm(fields).toString();
 
-/** The form as the server reads it: `formatForm`, with paths in the connection's code page. */
+/** The form as the server reads it, with names in the connection's code page. */
 export function encodeForm(fields: TaggedRecord, page?: CodePage): Buffer {
-  if (!page) return Buffer.from(formatForm(fields));
-  return Buffer.concat(
-    formFields(fields).flatMap(([name, lines], i) => [
-      Buffer.from(`${i ? "\n" : ""}${name}:\n`),
-      ...lines.flatMap((line, at) => [
-        Buffer.from(at ? "\n\t" : "\t"),
-        encodeField(name, line, page),
-      ]),
-      Buffer.from("\n"),
-    ]),
-  );
+  const parts: Uint8Array[] = [];
+  for (const [name, values] of formFields(fields)) {
+    parts.push(Buffer.from(`${parts.length ? "\n" : ""}${name}:\n`));
+    values.forEach((value, at) => {
+      parts.push(Buffer.from(at ? "\n\t" : "\t"));
+      // A line feed is never part of a longer character, in any code page.
+      const bytes = Buffer.from(encodeField(name, value, page));
+      let start = 0;
+      for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, start)) {
+        parts.push(bytes.subarray(start, end), Buffer.from("\n\t"));
+        start = end + 1;
+      }
+      parts.push(bytes.subarray(start));
+    });
+    parts.push(Buffer.from("\n"));
+  }
+  return Buffer.concat(parts);
 }

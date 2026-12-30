@@ -1,5 +1,6 @@
 import { expect, test } from "vite-plus/test";
-import { rawBytes } from "@rip4/p4";
+import { MarshalDecoder, encodeMarshal, rawBytes, windowsCodePage } from "@rip4/p4";
+import { encodeForm } from "../src/form.ts";
 import { FrameReader, Kind, MAX_BODY, frame, outputs } from "../src/wire.ts";
 
 test("binary frames are independent of pipe chunk boundaries", () => {
@@ -58,4 +59,14 @@ test("tagged records have no prototype, so server keys are plain fields", () => 
   expect(Object.keys(output.record)).toEqual(["__proto__", "constructor"]);
   expect(output.record["__proto__"]).toBe("p");
   expect(output.record.toString).toBeUndefined();
+});
+
+test("a text field is encoded as a whole, as `p4 -G` input is", () => {
+  const page = windowsCodePage(1252);
+  const form = { Note: "before\n//depot/é", View0: "//depot/é //é", View1: "//b //b" };
+  expect(encodeForm(form, page).toString("latin1")).toBe(
+    `Note:\n\tbefore\n\t${Buffer.from("//depot/é").toString("latin1")}\n\nView:\n\t//depot/é //é\n\t//b //b\n`,
+  );
+  const [record] = new MarshalDecoder(page).push(encodeMarshal(form, page));
+  expect(record!.fields).toEqual(form);
 });

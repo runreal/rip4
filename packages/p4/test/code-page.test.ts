@@ -6,6 +6,7 @@ import {
   connectionCodePage,
   decodeField,
   editChange,
+  encodeArguments,
   encodeField,
   encodeMarshal,
   rawBytes,
@@ -34,7 +35,7 @@ test("every single byte survives a round trip", () => {
 test.each([
   [874, "ก", [0xa1]],
   [932, "東京∵髙", [0x93, 0x8c, 0x8b, 0x9e, 0x81, 0xe6, 0xfb, 0xfc]],
-  [936, "中文€", [0xd6, 0xd0, 0xce, 0xc4, 0x80]],
+  [936, "中文€﨑", [0xd6, 0xd0, 0xce, 0xc4, 0x80, 0xfe, 0x44]],
   // The second is in the Unified Hangul Code only.
   [949, "한똠힣", [0xc7, 0xd1, 0x8c, 0x63, 0xc6, 0x52]],
   [950, "十中═", [0xa4, 0x51, 0xa4, 0xa4, 0xf9, 0xf9]],
@@ -166,4 +167,20 @@ test("callers share one question to a server, and the last to give up cancels it
   expect(await Promise.all(known)).toEqual([false, false]);
   expect(await ask()).toBe(false);
   expect(asked).toHaveLength(3);
+});
+
+test("each side of a mapping keeps its own encoding", () => {
+  const line = '"//depot/東 京/..." //büro/...';
+  expect(encodeField("View0", line, page)).toEqual(
+    new Uint8Array(Buffer.concat([utf8('"//depot/東 京/..."'), latin(" //büro/...")])),
+  );
+});
+
+test("a submit's description is sent as UTF-8, and its files in the code page", () => {
+  const sent = encodeArguments("submit", ["-d", "Ã©", "//depot/é"], page);
+  expect(sent.map((bytes) => new Uint8Array(bytes))).toEqual([
+    latin("-d"),
+    utf8("Ã©"),
+    latin("//depot/é"),
+  ]);
 });

@@ -3,7 +3,7 @@
 // `é` on disk is the byte E9 to the server, not UTF-8.
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import type { Output } from "./transport.ts";
+import type { CommandArg, Output } from "./transport.ts";
 
 export interface CodePage {
   /** Its Windows number, such as 1252. */
@@ -37,12 +37,11 @@ function isShared(number: number, lead: number, trail: number): boolean {
   // GB 18030 characters that Windows leaves private.
   if (number === 936)
     return !(
-      lead === 0xfe ||
+      (lead === 0xfe && trail >= 0x50) ||
       code === 0xa2e3 ||
       code === 0xa3a0 ||
-      (code >= 0xa6d9 && code <= 0xa6f3) ||
-      code === 0xa8bc ||
-      code === 0xa8bf ||
+      (code >= 0xa6d9 && code <= 0xa6df) ||
+      [0xa6ec, 0xa6ed, 0xa6f3, 0xa8bc, 0xa8bf].includes(code) ||
       (code >= 0xa989 && code <= 0xa995)
     );
   // Second codes of box drawings and numerals.
@@ -201,7 +200,7 @@ export class UnicodeModes {
       const created: Question = {
         controller,
         waiting: 0,
-        answer: this.read(server, info(controller.signal)).finally(() => {
+        answer: this.read(server, info(controller.signal), controller.signal).finally(() => {
           if (this.asking.get(key) === created) this.asking.delete(key);
         }),
       };
@@ -228,12 +227,16 @@ export class UnicodeModes {
     }
   }
 
-  private async read(server: string, info: AsyncIterable<Output>): Promise<boolean | undefined> {
+  private async read(
+    server: string,
+    info: AsyncIterable<Output>,
+    signal: AbortSignal,
+  ): Promise<boolean | undefined> {
     let unicode: boolean | undefined;
     for await (const output of info)
       if (output.kind === "stat" && output.record.serverVersion !== undefined)
         unicode = output.record.unicode === "enabled";
-    if (unicode !== undefined) this.known.set(server, unicode);
+    if (unicode !== undefined && !signal.aborted) this.known.set(server, unicode);
     return unicode;
   }
 }
@@ -255,7 +258,7 @@ export function decodeText(bytes: Uint8Array, page?: CodePage): string {
 const PATH = /^[-+&"]*(?:\/\/[^ \t\r\n/]|[A-Za-z]:[\\/]|\\\\[^ \t\r\n\\])/;
 /** Names that P4 also takes as arguments and settings, in forms and in tagged output. */
 const NAME =
-  /^(?:client(?:name|root|host|stream)?|user(?:name|s)?|owners?|host|root|altroots|(?:base)?stream|parent|view|files|paths|remapped|ignored|label|branch|depot|(?:sub)?groups?|other(?:open|lock)|actionowner|modifiedby|appliesto)\d*$/i;
+  /^(?:client(?:name|root|host|stream)?|user(?:name|s)?|owners?|host|root|altroots|(?:base)?stream|parent|view|files|paths|remapped|ignored|label|branch|depot|(?:sub)?groups?|jobs?|other(?:open|lock)|actionowner|modifiedby|appliesto)\d*$/i;
 const isName = (key: string, start: string) =>
   !/^desc/i.test(key) && (NAME.test(key) || PATH.test(start));
 
@@ -289,10 +292,31 @@ export function decodeField(
 export const needsCodePage = (form: Readonly<Record<string, string>>): boolean =>
   Object.entries(form).some(([key, text]) => /[^\0-\x7f]/.test(text) && isName(key, text));
 
+/** Fields whose lines hold several names, each with its own encoding. */
+const MAPPING = /^(?:view|paths|remapped)\d*$/i;
 /** One value of a form. */
-export const encodeField = (key: string, text: string, page?: CodePage): Uint8Array =>
-  (isName(key, text) ? page?.encode(text) : undefined) ?? encoder.encode(text);
+export function encodeField(key: string, text: string, page?: CodePage): Uint8Array {
+  if (!page || !isName(key, text)) return encoder.encode(text);
+  const whole = page.encode(text);
+  if (whole) return whole;
+  // One side of a mapping may not exist in the code page; the other still has its name there.
+  const parts = MAPPING.test(key) ? text.match(/(?:"[^"]*"|[^\s"])+|\s+|"/g) : null;
+  if (!parts) return encoder.encode(text);
+  return new Uint8Array(Buffer.concat(parts.map((part) => encodeArgument(part, page))));
+}
 
 /** A command argument, which p4.exe also reads in the code page. */
 export const encodeArgument = (text: string, page?: CodePage): Uint8Array =>
   page?.encode(text) ?? encoder.encode(text);
+
+/** A command's arguments, with a submit's description as UTF-8 like those in forms. */
+export const encodeArguments = (
+  command: string,
+  args: readonly CommandArg[],
+  page?: CodePage,
+): Uint8Array[] =>
+  args.map((arg, at) =>
+    typeof arg !== "string"
+      ? arg
+      : encodeArgument(arg, command === "submit" && args[at - 1] === "-d" ? undefined : page),
+  );

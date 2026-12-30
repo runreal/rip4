@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { hostCommand as defaultHostCommand } from "./executable.ts";
 import {
   connectionCodePage,
+  inheritedCharset,
   laneFor,
   systemCodePage,
   UnicodeModes,
@@ -229,6 +230,8 @@ interface Shared {
   libraryPath?: string | undefined;
   /** Whether each server is in Unicode mode. */
   unicode: UnicodeModes;
+  /** The charset that P4API finds in its own settings, by server and folder. */
+  charsets: Map<string, Promise<string | undefined>>;
 }
 export class SidecarTransport implements Transport {
   readonly kind = "p4api-sidecar";
@@ -247,7 +250,14 @@ export class SidecarTransport implements Transport {
     const command = hostCommand ?? defaultHostCommand();
     return new SidecarTransport(
       settings,
-      { command, closed: false, env: settings.env, libraryPath, unicode: new UnicodeModes() },
+      {
+        command,
+        closed: false,
+        env: settings.env,
+        libraryPath,
+        unicode: new UnicodeModes(),
+        charsets: new Map(),
+      },
       true,
     );
   }
@@ -306,6 +316,36 @@ export class SidecarTransport implements Transport {
     yield* this.execute(command, args, options, page);
   }
 
+  /** The code page that P4API opens local files in and takes settings in: none with a charset. */
+  private async localCodePage(settings: HostSettings): Promise<CodePage | undefined> {
+    const { port, user, host, cwd, charset } = settings;
+    const env = this.shared.env ?? process.env;
+    const page = systemCodePage();
+    if (
+      !page ||
+      ![user, host, cwd, env.P4TICKETS, env.P4TRUST, env.P4ENVIRO].some(
+        (value) => value && /[^\0-\x7f]/.test(value),
+      )
+    )
+      return undefined;
+    let effective = charset;
+    if (!effective) {
+      const { charsets } = this.shared;
+      const key = JSON.stringify([port, cwd]);
+      let inherited = charsets.get(key);
+      if (!inherited) {
+        inherited = inheritedCharset({
+          ...(port ? { port } : {}),
+          ...(cwd ? { cwd } : {}),
+          ...(this.shared.env ? { env: this.shared.env } : {}),
+        }).catch(() => undefined);
+        charsets.set(key, inherited);
+      }
+      effective = await inherited;
+    }
+    return !effective || /^none$/i.test(effective) ? page : undefined;
+  }
+
   private async *execute(
     command: string,
     args: readonly CommandArg[],
@@ -321,7 +361,7 @@ export class SidecarTransport implements Transport {
       if (value !== undefined) settings[key] = value;
     }
     if (page) settings.codePage = String(page.number);
-    const system = /^(?:none)?$/i.test(settings.charset ?? "") ? systemCodePage() : undefined;
+    const system = await this.localCodePage(settings);
     if (system) settings.systemCodePage = String(system.number);
     const body = json({
       command,

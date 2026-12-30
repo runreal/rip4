@@ -289,6 +289,11 @@ export function transportConformance(name: string, factory: TransportFactory): v
         const bound = p4.with({ client, cwd: root });
         const local = join(root, "Größe é.txt");
         writeFileSync(local, "one\n");
+        await bound.run("job", ["-i"], {
+          input: { Job: "café", Status: "open", User: "dev", Description: "work" },
+        });
+        const [job] = (await bound.run("job", ["-o", "café"])).records;
+        expect(job).toMatchObject({ Job: "café", Description: "work\n" });
         const change = await bound.createChange("Prüfung");
         expect((await bound.run("change", ["-o", String(change)])).records[0]!.Client).toBe(client);
         const spec = await workspaceSpec(bound, client);
@@ -384,6 +389,37 @@ export function transportConformance(name: string, factory: TransportFactory): v
           // The name also works as an argument, which Windows' p4.exe cannot take directly.
           const [found] = await typed.opened({ paths: [depotFile] });
           expect(found!.depotFile).toBe(depotFile);
+          if (process.platform === "win32") {
+            // P4 finds the charset itself, and then takes its settings as UTF-8 too.
+            const folder = join(cwd, "Büro");
+            mkdirSync(folder, { recursive: true });
+            const { P4CHARSET: _utf8, ...plain } = unicode.env();
+            writeFileSync(join(folder, ".p4inherit"), "P4CHARSET=utf8\n");
+            // p4.exe takes its own options in the code page.
+            const user = name === "stock p4 CLI (-G)" ? "dev" : "büro";
+            for (const extra of [{ P4CHARSET: "utf8" }, { P4CONFIG: ".p4inherit" }]) {
+              const inherited = new P4(
+                await factory(unicode, {
+                  port: unicode.p4port,
+                  user,
+                  client,
+                  cwd: folder,
+                  env: { ...plain, ...extra },
+                }),
+              );
+              try {
+                const { records } = await inherited.run("info", []);
+                if ("P4CHARSET" in extra || name === "stock p4 CLI (-G)") {
+                  expect(records[0]!.userName).toBe(user);
+                  expect(records[0]!.clientCwd!.toLowerCase()).toBe(folder.toLowerCase());
+                  const [found] = await inherited.opened({ allClients: true, paths: [depotFile] });
+                  expect(found?.depotFile).toBe(depotFile);
+                } else expect(records[0]!.clientCwd).toBeDefined();
+              } finally {
+                await inherited.close();
+              }
+            }
+          }
           // Without the setting, the name is not taken for the system's code page.
           writeFileSync(join(cwd, ".p4charset"), "P4CHARSET=utf8\n");
           const { P4CHARSET: _charset, ...env } = unicode.env();
