@@ -294,7 +294,16 @@ interface Request {
   input?: TaggedRecord;
   progress: boolean;
 }
-const SETTING_KEYS = new Set(["port", "user", "client", "charset", "host", "cwd", "codePage"]);
+const SETTING_KEYS = new Set([
+  "port",
+  "user",
+  "client",
+  "charset",
+  "host",
+  "cwd",
+  "codePage",
+  "systemCodePage",
+]);
 function validSettings(value: unknown): value is HostSettings {
   return (
     !!value &&

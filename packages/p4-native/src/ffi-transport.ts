@@ -143,8 +143,8 @@ function packed(items: readonly CommandArg[], page?: CodePage): Buffer {
   return data;
 }
 
-const pageOf = ({ codePage }: HostSettings) =>
-  codePage ? windowsCodePage(Number(codePage)) : undefined;
+const pageOf = (number: string | undefined) =>
+  number ? windowsCodePage(Number(number)) : undefined;
 const cstring = (text: string, page?: CodePage) => packed([text], page);
 
 function readPrompt(kind: number, text: string, secret: boolean): NativePrompt | undefined {
@@ -162,7 +162,7 @@ function readPrompt(kind: number, text: string, secret: boolean): NativePrompt |
 export class FfiConnection {
   private handle: JsExternal | undefined;
   private bound: { client?: string; cwd?: string } = {};
-  /** The code page that `bound` and the connect settings were sent in. */
+  /** The code page that the bound client was sent in. */
   private codePage: string | undefined;
   private readonly buffer = Buffer.alloc(POLL_BYTES);
   private readonly meta = Buffer.alloc(EVENT_META);
@@ -172,16 +172,6 @@ export class FfiConnection {
     return this.handle !== undefined;
   }
 
-  /** Whether it was opened with a user or file location in another encoding. */
-  isStale({ user, host, codePage }: HostSettings, env: NodeJS.ProcessEnv = process.env): boolean {
-    return (
-      codePage !== this.codePage &&
-      [user, host, env.P4TICKETS, env.P4TRUST, env.P4ENVIRO].some(
-        (value) => value && /[^\0-\x7f]/.test(value),
-      )
-    );
-  }
-
   /**
    * File locations come from this process's environment, which is the host's.
    * `cancel` (index 0) stops a connect that waits on the server.
@@ -189,13 +179,13 @@ export class FfiConnection {
   connect(options: HostSettings, cancel?: Int32Array, env: NodeJS.ProcessEnv = process.env): void {
     if (this.handle) return;
     const { port, user, client, charset, host, cwd } = options;
-    const page = pageOf(options);
-    const settings: string[] = [`prog=${PROG_NAME}`, `version=${PROG_VERSION}`];
+    const page = pageOf(options.systemCodePage);
+    const settings: CommandArg[] = [`prog=${PROG_NAME}`, `version=${PROG_VERSION}`];
     const add = (key: string, value: string | undefined) =>
       value && settings.push(`${key}=${value}`);
     add("port", port);
     add("user", user);
-    add("client", client);
+    if (client) settings.push(encodeArgument(`client=${client}`, pageOf(options.codePage)));
     add("cwd", cwd);
     add("host", host);
     add("charset", charset);
@@ -250,17 +240,17 @@ export class FfiConnection {
     const { bound } = this;
     const handle = this.handle!;
     const { client, cwd } = options;
-    const page = pageOf(options);
+    const page = pageOf(options.codePage);
     if (options.codePage !== this.codePage) {
       this.codePage = options.codePage;
-      bound.client = bound.cwd = "";
+      bound.client = "";
     }
     if (client && client !== bound.client) {
       symbols.p4x_set_client([handle, cstring(client, page)]);
       bound.client = client;
     }
     if (cwd && cwd !== bound.cwd) {
-      symbols.p4x_set_cwd([handle, cstring(cwd, page)]);
+      symbols.p4x_set_cwd([handle, cstring(cwd, pageOf(options.systemCodePage))]);
       bound.cwd = cwd;
     }
     const packedArgs = packed(args, page);

@@ -1,14 +1,19 @@
 import { expect, test } from "vite-plus/test";
 import {
   MarshalDecoder,
+  P4,
+  UnicodeModes,
   connectionCodePage,
   decodeField,
+  editChange,
   encodeField,
   encodeMarshal,
   rawBytes,
   setField,
   windowsCodePage,
+  type Output,
   type TaggedRecord,
+  type Transport,
 } from "../src/index.ts";
 
 const page = windowsCodePage(1252)!;
@@ -71,7 +76,15 @@ test("a form survives the marshal codec", () => {
 });
 
 test("names and settings use the code page in forms and in output", () => {
-  for (const key of ["Client", "clientName", "Owner", "user", "View0", "otherOpen0"]) {
+  for (const key of [
+    "Client",
+    "clientName",
+    "Owner",
+    "user",
+    "View0",
+    "otherOpen0",
+    "actionOwner",
+  ]) {
     expect(field(key, latin("büro"))).toEqual({ text: "büro", raw: undefined });
     expect(encodeField(key, "büro", page)).toEqual(latin("büro"));
   }
@@ -98,4 +111,59 @@ test("an explicit charset is never asked about or given a code page", async () =
     expect(await connectionCodePage(charset, ask)).toBeUndefined();
   expect(await connectionCodePage(undefined, async () => true)).toBeUndefined();
   expect(await connectionCodePage(undefined, async () => undefined)).toBeUndefined();
+});
+
+test("a changelist whose file names cannot be sent back is not edited", async () => {
+  const form: TaggedRecord = Object.create(null);
+  Object.assign(form, { Change: "7", Status: "pending", Description: "old" });
+  setField(form, "Files0", utf8("//depot/語.txt"), windowsCodePage(932));
+  const commands: string[] = [];
+  const transport: Transport = {
+    kind: "fake",
+    persistent: false,
+    async *run(command, args) {
+      commands.push([command, ...args].join(" "));
+      yield { kind: "stat", record: form } satisfies Output;
+    },
+    with: () => transport,
+    close: async () => {},
+  };
+  await expect(editChange(new P4(transport), 7, "new")).rejects.toThrow("Use stock p4");
+  expect(commands).toEqual(["change -o 7"]);
+});
+
+test("callers share one question to a server, and the last to give up cancels it", async () => {
+  const modes = new UnicodeModes();
+  const asked: { signal: AbortSignal; answer: (unicode?: string) => void }[] = [];
+  const ask = (signal?: AbortSignal) =>
+    modes.get("server", "lane", signal, async function* (shared): AsyncGenerator<Output> {
+      const record = await new Promise<TaggedRecord>((ok, fail) => {
+        asked.push({
+          signal: shared,
+          answer: (serverVersion) => ok(serverVersion ? { serverVersion } : {}),
+        });
+        shared.addEventListener("abort", () => fail(shared.reason));
+      });
+      yield { kind: "stat", record };
+    });
+  const [first, second] = [new AbortController(), new AbortController()];
+  const gone = [ask(first.signal), ask(second.signal)].map((answer) =>
+    expect(answer).rejects.toMatchObject({ name: "AbortError" }),
+  );
+  await Promise.resolve();
+  first.abort();
+  await gone[0];
+  expect(asked.map(({ signal }) => signal.aborted)).toEqual([false]);
+  second.abort();
+  await gone[1];
+  expect(asked[0]!.signal.aborted).toBe(true);
+
+  const unknown = ask();
+  asked[1]!.answer();
+  expect(await unknown).toBeUndefined();
+  const known = [ask(), ask(new AbortController().signal)];
+  asked[2]!.answer("P4D/1");
+  expect(await Promise.all(known)).toEqual([false, false]);
+  expect(await ask()).toBe(false);
+  expect(asked).toHaveLength(3);
 });

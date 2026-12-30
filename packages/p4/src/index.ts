@@ -7,7 +7,7 @@ export {
   decodeField,
   encodeField,
   isAscii,
-  readUnicodeMode,
+  UnicodeModes,
   systemCodePage,
   windowsCodePage,
   type CodePage,

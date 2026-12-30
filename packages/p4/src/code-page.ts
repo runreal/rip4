@@ -172,13 +172,70 @@ export async function connectionCodePage(
   return page && (await isUnicode()) === false ? page : undefined;
 }
 
-/** Reads the reply to `info -s`; undefined when the server did not give one. */
-export async function readUnicodeMode(info: AsyncIterable<Output>): Promise<boolean | undefined> {
-  let unicode: boolean | undefined;
-  for await (const output of info)
-    if (output.kind === "stat" && output.record.serverVersion !== undefined)
-      unicode = output.record.unicode === "enabled";
-  return unicode;
+interface Question {
+  answer: Promise<boolean | undefined>;
+  controller: AbortController;
+  waiting: number;
+}
+/** Asks each server once whether it is in Unicode mode. */
+export class UnicodeModes {
+  private readonly known = new Map<string, boolean>();
+  private readonly asking = new Map<string, Question>();
+
+  /**
+   * `info` runs `info -s`. Callers with the same `queue` share it while it runs,
+   * and the last one to give up cancels it. No answer is not remembered.
+   */
+  async get(
+    server: string,
+    queue: string,
+    signal: AbortSignal | undefined,
+    info: (signal: AbortSignal) => AsyncIterable<Output>,
+  ): Promise<boolean | undefined> {
+    signal?.throwIfAborted();
+    if (this.known.has(server)) return this.known.get(server);
+    const key = JSON.stringify([server, queue]);
+    let question = this.asking.get(key);
+    if (!question) {
+      const controller = new AbortController();
+      const created: Question = {
+        controller,
+        waiting: 0,
+        answer: this.read(server, info(controller.signal)).finally(() => {
+          if (this.asking.get(key) === created) this.asking.delete(key);
+        }),
+      };
+      question = created;
+      this.asking.set(key, question);
+    }
+    const { answer, controller } = question;
+    question.waiting++;
+    let abort: (() => void) | undefined;
+    try {
+      if (!signal) return await answer;
+      const aborted = new Promise<never>((_ok, fail) => {
+        abort = () => fail(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+      });
+      return await Promise.race([answer, aborted]);
+    } finally {
+      if (abort) signal?.removeEventListener("abort", abort);
+      if (--question.waiting === 0 && this.asking.get(key) === question) {
+        this.asking.delete(key);
+        answer.catch(() => {});
+        controller.abort();
+      }
+    }
+  }
+
+  private async read(server: string, info: AsyncIterable<Output>): Promise<boolean | undefined> {
+    let unicode: boolean | undefined;
+    for await (const output of info)
+      if (output.kind === "stat" && output.record.serverVersion !== undefined)
+        unicode = output.record.unicode === "enabled";
+    if (unicode !== undefined) this.known.set(server, unicode);
+    return unicode;
+  }
 }
 
 const strict = new TextDecoder("utf-8", { fatal: true });
@@ -198,7 +255,7 @@ export function decodeText(bytes: Uint8Array, page?: CodePage): string {
 const PATH = /^[-+&"]*(?:\/\/[^ \t\r\n/]|[A-Za-z]:[\\/]|\\\\[^ \t\r\n\\])/;
 /** Names that P4 also takes as arguments and settings, in forms and in tagged output. */
 const NAME =
-  /^(?:client(?:name|root|host|stream)?|user(?:name|s)?|owners?|host|root|altroots|(?:base)?stream|parent|view|files|paths|remapped|ignored|label|branch|depot|(?:sub)?groups?|other(?:open|lock))\d*$/i;
+  /^(?:client(?:name|root|host|stream)?|user(?:name|s)?|owners?|host|root|altroots|(?:base)?stream|parent|view|files|paths|remapped|ignored|label|branch|depot|(?:sub)?groups?|other(?:open|lock)|actionowner|modifiedby|appliesto)\d*$/i;
 const isName = (key: string, start: string) =>
   !/^desc/i.test(key) && (NAME.test(key) || PATH.test(start));
 
@@ -227,6 +284,10 @@ export function decodeField(
     return { text: named ? lossy.decode(bytes) : decodeText(bytes, page), exact: false };
   }
 }
+
+/** Whether a form has values whose bytes depend on the code page. */
+export const needsCodePage = (form: Readonly<Record<string, string>>): boolean =>
+  Object.entries(form).some(([key, text]) => /[^\0-\x7f]/.test(text) && isName(key, text));
 
 /** One value of a form. */
 export const encodeField = (key: string, text: string, page?: CodePage): Uint8Array =>

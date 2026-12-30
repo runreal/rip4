@@ -3,7 +3,8 @@ import { hostCommand as defaultHostCommand } from "./executable.ts";
 import {
   connectionCodePage,
   laneFor,
-  readUnicodeMode,
+  systemCodePage,
+  UnicodeModes,
   type CodePage,
   type CommandArg,
   type ConnectionSettings,
@@ -227,7 +228,7 @@ interface Shared {
   env?: ConnectionSettings["env"];
   libraryPath?: string | undefined;
   /** Whether each server is in Unicode mode. */
-  unicode: Map<string, boolean>;
+  unicode: UnicodeModes;
 }
 export class SidecarTransport implements Transport {
   readonly kind = "p4api-sidecar";
@@ -246,7 +247,7 @@ export class SidecarTransport implements Transport {
     const command = hostCommand ?? defaultHostCommand();
     return new SidecarTransport(
       settings,
-      { command, closed: false, env: settings.env, libraryPath, unicode: new Map() },
+      { command, closed: false, env: settings.env, libraryPath, unicode: new UnicodeModes() },
       true,
     );
   }
@@ -282,22 +283,26 @@ export class SidecarTransport implements Transport {
     const cwd = options.cwd ?? this.settings.cwd;
     const lane = options.lane ?? laneFor(command);
     // Asked before the first command: a lane cannot run another one while records wait.
-    const page = await connectionCodePage(charset, async () => {
-      const { unicode } = this.shared;
-      const key = port ?? `cwd:${cwd ?? ""}`;
-      if (!unicode.has(key)) {
-        const { client: _client, ...settings } = this.settings;
-        const { signal } = options;
-        const info = new SidecarTransport(settings, this.shared, false).execute("info", ["-s"], {
-          lane,
-          ...(cwd ? { cwd } : {}),
-          ...(signal ? { signal } : {}),
-        });
-        const mode = await readUnicodeMode(info);
-        if (mode !== undefined) unicode.set(key, mode);
-      }
-      return unicode.get(key);
-    });
+    // `trust` comes before the server says anything.
+    const page =
+      command === "trust"
+        ? undefined
+        : await connectionCodePage(charset, () =>
+            this.shared.unicode.get(
+              port || `cwd:${cwd ?? ""}`,
+              // Another account has its own connection, whose lane does not wait for this one.
+              JSON.stringify([lane, this.settings.user, this.settings.host, charset]),
+              options.signal,
+              (signal) => {
+                const { client: _client, ...settings } = this.settings;
+                return new SidecarTransport(settings, this.shared, false).execute("info", ["-s"], {
+                  lane,
+                  signal,
+                  ...(cwd ? { cwd } : {}),
+                });
+              },
+            ),
+          );
     yield* this.execute(command, args, options, page);
   }
 
@@ -316,6 +321,8 @@ export class SidecarTransport implements Transport {
       if (value !== undefined) settings[key] = value;
     }
     if (page) settings.codePage = String(page.number);
+    const system = /^(?:none)?$/i.test(settings.charset ?? "") ? systemCodePage() : undefined;
+    if (system) settings.systemCodePage = String(system.number);
     const body = json({
       command,
       args: packArgs(args),

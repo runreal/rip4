@@ -8,7 +8,8 @@ import {
   connectionCodePage,
   encodeArgument,
   isAscii,
-  readUnicodeMode,
+  needsCodePage,
+  UnicodeModes,
   type CodePage,
 } from "./code-page.ts";
 import { encodeMarshal, MarshalDecoder, type MarshalRecord } from "./marshal.ts";
@@ -70,7 +71,7 @@ export class CliTransport implements Transport {
   readonly persistent = false;
 
   /** Whether each server is in Unicode mode, shared with every `with` of this transport. */
-  private unicode = new Map<string, boolean>();
+  private unicode = new UnicodeModes();
 
   constructor(private readonly options: CliTransportOptions = {}) {}
 
@@ -83,21 +84,20 @@ export class CliTransport implements Transport {
 
   /** Costs one more p4 process per server, so it is only asked about text that is not ASCII. */
   private codePage(cwd: string | undefined, signal?: AbortSignal): Promise<CodePage | undefined> {
-    const key = this.options.port ?? `cwd:${cwd ?? ""}`;
-    return connectionCodePage(this.options.charset, async () => {
-      let unicode = this.unicode.get(key);
-      if (unicode !== undefined) return unicode;
-      const { client: _client, ...options } = this.options;
-      unicode = await readUnicodeMode(
-        new CliTransport(options).execute("info", ["-s"], {
-          ...(cwd ? { cwd } : {}),
-          ...(signal ? { signal } : {}),
+    return connectionCodePage(this.options.charset, () =>
+      this.unicode
+        .get(this.options.port || `cwd:${cwd ?? ""}`, "", signal, (shared) => {
+          const { client: _client, ...options } = this.options;
+          return new CliTransport(options).execute("info", ["-s"], {
+            ...(cwd ? { cwd } : {}),
+            signal: shared,
+          });
+        })
+        .catch(() => {
+          signal?.throwIfAborted();
+          return undefined;
         }),
-      ).catch(() => undefined);
-      signal?.throwIfAborted();
-      if (unicode !== undefined) this.unicode.set(key, unicode);
-      return unicode;
-    });
+    );
   }
 
   run(command: string, args: readonly CommandArg[], run: RunOptions = {}): AsyncGenerator<Output> {
@@ -117,12 +117,12 @@ export class CliTransport implements Transport {
       throw new Error("CLI transport does not expose Perforce prompts or manual merges");
     const { executable = "p4", port, user, client, charset, host, cwd, env } = this.options;
     // Only these are encoded here; Windows converts the arguments of a process.
-    const encoded = [
-      ...Object.values(run.input ?? {}),
-      ...(args.some((arg) => typeof arg !== "string") ? args : []),
-    ];
+    const listed = args.some((arg) => typeof arg !== "string") ? args : [];
     let page: CodePage | undefined;
-    if (encoded.some((text) => typeof text === "string" && /[^\0-\x7f]/.test(text))) {
+    if (
+      needsCodePage(run.input ?? {}) ||
+      listed.some((arg) => typeof arg === "string" && /[^\0-\x7f]/.test(arg))
+    ) {
       page = await findPage?.();
       findPage = undefined;
     }
