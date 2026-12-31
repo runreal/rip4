@@ -1,6 +1,7 @@
+import { lookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
 import { P4, P4CommandError, type P4Message } from "./client.ts";
-import type { Prompt, RunOptions } from "./transport.ts";
+import { Severity, collect, type Output, type Prompt, type RunOptions } from "./transport.ts";
 import { parsePort } from "./port.ts";
 
 export type AuthPrompt = (prompt: Prompt, signal: AbortSignal) => string | Promise<string>;
@@ -17,26 +18,37 @@ const FIRST_TRUST = /^The authenticity of '[^\r\n]+' can't be established,/;
 const KEY_CHANGED = /^\*+ WARNING P4PORT IDENTIFICATION HAS CHANGED! \*+/;
 const FINGERPRINT = /^(?:[A-F0-9]{2}:){19}[A-F0-9]{2}$/i;
 
+/**
+ * The fingerprint problem one message reports. P4API adds a part (3150) to the
+ * unknown-key error when the certificate chains to a trusted CA but names another
+ * host than P4PORT, and puts it first (observed on 2026.1/3141402: ids
+ * [3150, 3120]), so every part counts, not only the first.
+ */
+function messageTrustIssue(message: P4Message): TrustIssue | undefined {
+  if (message.severity < 3 || message.generic !== 38) return;
+  const ids = message.ids ?? (message.id !== undefined ? [message.id] : undefined);
+  const changed = ids ? ids.includes(3121) : KEY_CHANGED.test(message.text);
+  const unknown = ids ? ids.includes(3120) : FIRST_TRUST.test(message.text);
+  const kind = changed ? "changed" : unknown ? "unknown" : undefined;
+  const fingerprint = message.text.split(/\r?\n/).filter((line) => FINGERPRINT.test(line.trim()));
+  if (kind && fingerprint.length === 1)
+    return { kind, fingerprint: fingerprint[0]!.trim().toUpperCase() };
+}
+
 export function trustIssue(error: unknown): TrustIssue | undefined {
   if (!(error instanceof P4CommandError)) return;
   for (const message of error.messages) {
-    if (message.severity < 3 || message.generic !== 38) continue;
-    const kind =
-      message.id !== undefined
-        ? message.id === 3120
-          ? "unknown"
-          : message.id === 3121
-            ? "changed"
-            : undefined
-        : FIRST_TRUST.test(message.text)
-          ? "unknown"
-          : KEY_CHANGED.test(message.text)
-            ? "changed"
-            : undefined;
-    const fingerprint = message.text.split(/\r?\n/).filter((line) => FINGERPRINT.test(line.trim()));
-    if (kind && fingerprint.length === 1)
-      return { kind, fingerprint: fingerprint[0]!.trim().toUpperCase() };
+    const issue = messageTrustIssue(message);
+    if (issue) return issue;
   }
+}
+
+/** The plain text a command printed. */
+function printed(outputs: readonly Output[]): string {
+  const decoder = new TextDecoder();
+  return outputs
+    .map((output) => (output.kind === "text" ? decoder.decode(output.data) : ""))
+    .join("\n");
 }
 
 /** These native identifiers are observed on 2026.1/3141402. The CLI does not
@@ -197,6 +209,17 @@ export async function storedTicket(options: {
 export async function logout(p4: P4, signal?: AbortSignal): Promise<void> {
   await p4.run("logout", [], signal ? { signal } : {});
 }
+/**
+ * Saves this fingerprint, and no other, for the server (`trust -i`). Perforce
+ * does not compare it with the server's key; the next connection does.
+ *
+ * Observed on 2026.1/3141402 over both transports: for a certificate that chains
+ * to a trusted CA but names another host, `trust -i` reports the unknown key as a
+ * failure, then saves the fingerprint and prints "Added trust for P4PORT ...".
+ * For a self-signed one the same notice is plain text. A failed save prints its
+ * own error and no "Added trust". Only the unknown-key notice of a confirmed save
+ * is therefore not a failure.
+ */
 export async function installTrust(
   p4: P4,
   fingerprint: string,
@@ -204,15 +227,30 @@ export async function installTrust(
 ): Promise<void> {
   if (!FINGERPRINT.test(fingerprint)) throw new Error("Invalid Perforce fingerprint");
   // Perforce owns the standard trust file. Never force/auto-accept or replace.
-  await p4.run("trust", ["-i", fingerprint.toUpperCase()], signal ? { signal } : {});
+  const args = ["-i", fingerprint.toUpperCase()];
+  const outputs = await collect(p4.outputs("trust", args, signal ? { signal } : {}));
+  const saved = /^Added trust for P4PORT /m.test(printed(outputs));
+  const failures: P4Message[] = [];
+  for (const output of outputs) {
+    if (output.kind !== "message" || output.severity < Severity.Failed) continue;
+    const { kind: _kind, ...message } = output;
+    if (!saved || messageTrustIssue(message)?.kind !== "unknown") failures.push(message);
+  }
+  if (failures.length) throw new P4CommandError("trust", args, failures);
 }
 
 /**
  * The primary fingerprint the client trusts for a TLS port, read with
  * `p4 trust -l`. Observed on p4 2026.1 over both transports: text lines of
- * `<address> <fingerprint>`, keyed by the address without its protocol prefix;
- * replacement fingerprints are listed only with `-r`. Undefined for a
- * cleartext port or when no entry matches.
+ * `<address> <fingerprint>`; replacement fingerprints are listed only with `-r`.
+ *
+ * Perforce keys an entry by the address it connected to, not by P4PORT: for
+ * `ssl:localhost:1666` that is `127.0.0.1:1666` or, with `ssl6:`, `[::1]:1666`,
+ * and a port without a host is a loopback address. It does not report which one
+ * it used, so a name is looked up as P4API does, with the system's resolver.
+ *
+ * Undefined for a cleartext port, when no entry matches, and when the addresses
+ * of a name have different fingerprints, since either could be the server's.
  */
 export async function trustedFingerprint(
   p4: P4,
@@ -222,20 +260,25 @@ export async function trustedFingerprint(
   const parsed = parsePort(port);
   if (!parsed.tls) return;
   const outcome = await p4.run("trust", ["-l"], signal ? { signal } : {});
-  const decoder = new TextDecoder();
-  const text = [
-    ...outcome.info,
-    ...outcome.outputs.map((output) => (output.kind === "text" ? decoder.decode(output.data) : "")),
-  ].join("\n");
-  const address = parsed.address.toLowerCase();
-  for (const line of text.split(/\r?\n/)) {
+  const trusted = new Map<string, string>();
+  for (const line of [...outcome.info, printed(outcome.outputs)].join("\n").split(/\r?\n/)) {
     const [key, fingerprint, ...rest] = line.trim().split(/\s+/);
-    if (
-      !rest.length &&
-      key?.toLowerCase() === address &&
-      fingerprint &&
-      FINGERPRINT.test(fingerprint)
-    )
-      return fingerprint.toUpperCase();
+    if (key && !rest.length && fingerprint && FINGERPRINT.test(fingerprint))
+      trusted.set(key.toLowerCase(), fingerprint.toUpperCase());
   }
+  const address = parsed.address.toLowerCase();
+  const exact = trusted.get(address);
+  if (exact || !trusted.size) return exact;
+
+  const [, name, number] = /^(?:(.*):)?(\d+)$/.exec(address) ?? [];
+  if (!number) return;
+  const host = name?.replace(/^\[(.*)\]$/, "$1") || "localhost";
+  const family = parsed.family === "4" ? 4 : parsed.family === "6" ? 6 : 0;
+  const addresses = await lookup(host, { all: true, family }).catch(() => []);
+  const found = new Set<string>();
+  for (const { address: ip, family: version } of addresses) {
+    const fingerprint = trusted.get(`${version === 6 ? `[${ip}]` : ip}:${number}`);
+    if (fingerprint) found.add(fingerprint);
+  }
+  return found.size === 1 ? [...found][0] : undefined;
 }

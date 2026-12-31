@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
+import { lookup } from "node:dns/promises";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CliTransport, P4, type ConnectionSettings } from "@rip4/p4";
+import { CliTransport, P4, trustedFingerprint, type ConnectionSettings } from "@rip4/p4";
 import { LabServer, seed, type Seeded } from "@rip4/testkit";
 import { ReviewSession, RevisionCache } from "@rip4/review";
 import { openTestHost } from "../../p4-native/test/fixture-host.ts";
@@ -73,6 +75,75 @@ for (const name of ["native", "stock"] as const)
       await tcp.close();
     }
   }, 20000);
+
+for (const name of ["native", "stock"] as const) {
+  test(`a host name in P4PORT reads its trusted fingerprint back over ${name}`, async () => {
+    const env = { ...secure.env(), P4TRUST: join(secure.base, `trust-host-${name}`) };
+    rmSync(env.P4TRUST, { force: true });
+    const port = `ssl:localhost:${secure.port}`;
+    const settings = { ...(await settingsFor(secure)), port, env };
+    const open = transports(secure)[name];
+    const asked: string[] = [];
+    const keys: string[] = [];
+    // The first connection installs trust; the second only reads the trust file.
+    for (let i = 0; i < 2; i++) {
+      const session = await connect(
+        open,
+        settings,
+        { ...prompts, trust: ({ fingerprint }) => asked.push(fingerprint) > 0 },
+        { authenticate: false },
+      );
+      try {
+        expect(session.fingerprint).toBe(asked[0]);
+        keys.push(shellSource(session, { port }).serverKey!);
+      } finally {
+        await session.close();
+      }
+    }
+    expect(asked).toHaveLength(1);
+    expect(keys[1]).toBe(keys[0]);
+  }, 20000);
+
+  test(`a trust entry is found by the addresses of a name over ${name}`, async () => {
+    const A = Array(20).fill("AA").join(":");
+    const B = Array(20).fill("BB").join(":");
+    const env = { ...secure.env(), P4TRUST: join(secure.base, `trust-list-${name}`) };
+    const settings = { ...(await settingsFor(secure)), env };
+    const p4 = new P4(transports(secure)[name](settings));
+    const trust = (entries: Record<string, string>) =>
+      writeFileSync(
+        env.P4TRUST,
+        Object.entries(entries)
+          .map(([key, fingerprint]) => `${key}=**++**:${fingerprint}\n`)
+          .join(""),
+      );
+    try {
+      trust({ "127.0.0.1:1666": A });
+      for (const port of ["ssl:127.0.0.1:1666", "ssl:localhost:1666", "ssl4:LOCALHOST:1666"])
+        expect(await trustedFingerprint(p4, port), port).toBe(A);
+      // Without a host, Perforce connects to the loopback address.
+      for (const port of ["ssl:1666", "ssl::1666"])
+        expect(await trustedFingerprint(p4, port), port).toBe(A);
+      for (const port of [
+        "ssl:localhost:1667",
+        "ssl:127.0.0.2:1666",
+        "ssl6:localhost:1666",
+        "ssl:no-such-host.invalid:1666",
+        "localhost:1666",
+      ])
+        expect(await trustedFingerprint(p4, port), port).toBeUndefined();
+
+      trust({ "127.0.0.1:1666": A, "[::1]:1666": B });
+      expect(await trustedFingerprint(p4, "ssl6:[::1]:1666")).toBe(B);
+      expect(await trustedFingerprint(p4, "ssl4:localhost:1666")).toBe(A);
+      // Some systems give localhost no IPv6 address.
+      const both = (await lookup("localhost", { all: true })).some(({ family }) => family === 6);
+      expect(await trustedFingerprint(p4, "ssl:localhost:1666")).toBe(both ? undefined : A);
+    } finally {
+      await p4.close();
+    }
+  }, 20000);
+}
 
 test("a configured server ID wins over every address (observed as the ServerID field)", async () => {
   const lab = await LabServer.start();

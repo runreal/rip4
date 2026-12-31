@@ -1,6 +1,6 @@
 // A disposable, loopback-only reference p4d for tests, spikes and benchmarks.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -133,7 +133,8 @@ export class LabServer {
       keep?: boolean;
       verify?: boolean;
       unicode?: boolean;
-      ssl?: boolean;
+      /** Serve TLS with a self-signed certificate made by p4d, or with this PEM pair. */
+      ssl?: boolean | { key: string; certificate: string };
       secure?: boolean;
       /** Start p4d with `-C1` instead of `-C0` (fixed for the life of the root). */
       caseInsensitive?: boolean;
@@ -165,10 +166,16 @@ export class LabServer {
         throw new Error(`p4d -xi failed: ${upgrade.stderr || upgrade.stdout}`);
       }
     }
-    const ssl = options.ssl ?? options.secure ?? false;
+    const ssl = Boolean(options.ssl ?? options.secure ?? false);
     let server: LabServer | undefined;
     try {
-      if (ssl) LabServer.generateKey(toolchain, base);
+      if (typeof options.ssl === "object") {
+        // p4d refuses a directory or files that others can read.
+        const dir = join(base, "ssl");
+        mkdirSync(dir, { mode: 0o700 });
+        writeFileSync(join(dir, "privatekey.txt"), options.ssl.key, { mode: 0o600 });
+        writeFileSync(join(dir, "certificate.txt"), options.ssl.certificate, { mode: 0o600 });
+      } else if (ssl) LabServer.generateKey(toolchain, base);
       // freePort() releases the port before p4d binds it, so a server started in parallel can
       // take it first; p4d then exits before listening. Try again on a fresh port.
       let port = 0;

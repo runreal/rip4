@@ -10,7 +10,8 @@
  *   address and the connection fails.
  * - `rsh:` runs the rest of the value as a command rather than connecting.
  * - P4TRUST and P4TICKETS entries are keyed by the address without the
- *   prefix, whichever prefix form was used.
+ *   prefix, whichever prefix form was used. In P4TRUST that is the IP address
+ *   connected to, also when P4PORT has a host name.
  */
 export type PortProtocol = "tcp" | "ssl" | "rsh";
 export type PortFamily = "" | "4" | "6" | "46" | "64";
