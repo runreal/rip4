@@ -1,6 +1,6 @@
 {
   "name": "rip4",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "private": true,
   "description": "Terminal UI and typed client libraries for Perforce P4 servers",
   "keywords": [
