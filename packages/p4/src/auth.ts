@@ -43,12 +43,13 @@ export function trustIssue(error: unknown): TrustIssue | undefined {
   }
 }
 
-/** The plain text a command printed. */
+/** The plain text a command printed. A long text arrives in parts that can end anywhere. */
 function printed(outputs: readonly Output[]): string {
   const decoder = new TextDecoder();
-  return outputs
-    .map((output) => (output.kind === "text" ? decoder.decode(output.data) : ""))
-    .join("\n");
+  let text = "";
+  for (const output of outputs)
+    if (output.kind === "text") text += decoder.decode(output.data, { stream: true });
+  return text + decoder.decode();
 }
 
 /** These native identifiers are observed on 2026.1/3141402. The CLI does not
@@ -218,7 +219,7 @@ export async function logout(p4: P4, signal?: AbortSignal): Promise<void> {
  * failure, then saves the fingerprint and prints "Added trust for P4PORT ...".
  * For a self-signed one the same notice is plain text. A failed save prints its
  * own error and no "Added trust". Only the unknown-key notice of a confirmed save
- * is therefore not a failure.
+ * is therefore not a failure, and a save that is not confirmed is one.
  */
 export async function installTrust(
   p4: P4,
@@ -237,6 +238,39 @@ export async function installTrust(
     if (!saved || messageTrustIssue(message)?.kind !== "unknown") failures.push(message);
   }
   if (failures.length) throw new P4CommandError("trust", args, failures);
+  if (!saved) throw new Error("Perforce did not confirm that it saved the fingerprint");
+}
+
+/** One spelling per IPv6 address; Perforce shortens them as this does. */
+function canonicalHost(host: string): string {
+  const url = host.includes(":") ? `http://[${host}]` : undefined;
+  return url && URL.canParse(url) ? new URL(url).hostname : host.toLowerCase();
+}
+
+/** `host:port` with the host in one spelling; a port without a host is on this machine. */
+function splitAddress(address: string): { host: string; port: string } | undefined {
+  const [, host, port] = /^(?:(.*):)?(\d+)$/.exec(address) ?? [];
+  if (!port) return;
+  return { host: host?.replace(/^\[(.+)\]$/, "$1") || "localhost", port };
+}
+
+/** The addresses of a name; none when it has none. The system's lookup cannot be cancelled. */
+async function resolveHost(
+  host: string,
+  family: 0 | 4 | 6,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  signal?.throwIfAborted();
+  const found = lookup(host, { all: true, family }).then(
+    (addresses) => addresses.map(({ address }) => address),
+    () => [],
+  );
+  if (!signal) return found;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    void found.then(resolve).finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 /**
@@ -244,10 +278,12 @@ export async function installTrust(
  * `p4 trust -l`. Observed on p4 2026.1 over both transports: text lines of
  * `<address> <fingerprint>`; replacement fingerprints are listed only with `-r`.
  *
- * Perforce keys an entry by the address it connected to, not by P4PORT: for
+ * Perforce keys an entry by the IP address it connected to: for
  * `ssl:localhost:1666` that is `127.0.0.1:1666` or, with `ssl6:`, `[::1]:1666`,
- * and a port without a host is a loopback address. It does not report which one
- * it used, so a name is looked up as P4API does, with the system's resolver.
+ * and a port without a host is a loopback address. Only when a trusted CA signed
+ * the certificate for that name does it add an entry for the name. It does not
+ * report which address it used, so a name is looked up as P4API does, with the
+ * system's resolver.
  *
  * Undefined for a cleartext port, when no entry matches, and when the addresses
  * of a name have different fingerprints, since either could be the server's.
@@ -258,26 +294,25 @@ export async function trustedFingerprint(
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   const parsed = parsePort(port);
-  if (!parsed.tls) return;
+  const target = splitAddress(parsed.address);
+  if (!parsed.tls || !target) return;
   const outcome = await p4.run("trust", ["-l"], signal ? { signal } : {});
   const trusted = new Map<string, string>();
   for (const line of [...outcome.info, printed(outcome.outputs)].join("\n").split(/\r?\n/)) {
     const [key, fingerprint, ...rest] = line.trim().split(/\s+/);
-    if (key && !rest.length && fingerprint && FINGERPRINT.test(fingerprint))
-      trusted.set(key.toLowerCase(), fingerprint.toUpperCase());
+    const entry = key ? splitAddress(key) : undefined;
+    if (!entry || rest.length || !fingerprint || !FINGERPRINT.test(fingerprint)) continue;
+    if (entry.port !== target.port) continue;
+    const host = canonicalHost(entry.host);
+    if (!trusted.has(host)) trusted.set(host, fingerprint.toUpperCase());
   }
-  const address = parsed.address.toLowerCase();
-  const exact = trusted.get(address);
+  const exact = trusted.get(canonicalHost(target.host));
   if (exact || !trusted.size) return exact;
 
-  const [, name, number] = /^(?:(.*):)?(\d+)$/.exec(address) ?? [];
-  if (!number) return;
-  const host = name?.replace(/^\[(.*)\]$/, "$1") || "localhost";
   const family = parsed.family === "4" ? 4 : parsed.family === "6" ? 6 : 0;
-  const addresses = await lookup(host, { all: true, family }).catch(() => []);
   const found = new Set<string>();
-  for (const { address: ip, family: version } of addresses) {
-    const fingerprint = trusted.get(`${version === 6 ? `[${ip}]` : ip}:${number}`);
+  for (const address of await resolveHost(target.host, family, signal)) {
+    const fingerprint = trusted.get(canonicalHost(address));
     if (fingerprint) found.add(fingerprint);
   }
   return found.size === 1 ? [...found][0] : undefined;

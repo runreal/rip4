@@ -134,7 +134,8 @@ for (const name of ["native", "stock"] as const) {
         expect(await trustedFingerprint(p4, port), port).toBeUndefined();
 
       trust({ "127.0.0.1:1666": A, "[::1]:1666": B });
-      expect(await trustedFingerprint(p4, "ssl6:[::1]:1666")).toBe(B);
+      for (const port of ["ssl6:[::1]:1666", "ssl6:[0:0:0:0:0:0:0:1]:1666"])
+        expect(await trustedFingerprint(p4, port), port).toBe(B);
       expect(await trustedFingerprint(p4, "ssl4:localhost:1666")).toBe(A);
       // Some systems give localhost no IPv6 address.
       const both = (await lookup("localhost", { all: true })).some(({ family }) => family === 6);
