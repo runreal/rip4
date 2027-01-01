@@ -166,7 +166,7 @@ export class P4ConnectionError extends Error {
 
 /** The identity reported to servers (`prog`) unless the settings name another; never the stock client's. */
 export const PROG_NAME = "rip4";
-export const PROG_VERSION = "0.0.7";
+export const PROG_VERSION = "0.0.8";
 
 export async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
   const values: T[] = [];
