@@ -328,7 +328,7 @@ test("a parallel sync delivers the error of every file, and cancels while errors
     const source = { client: "source", cwd: lab.workspaceRoot("source") };
     const spec = (name: string, root: string, view: string) =>
       lab.p4(["client", "-i"], {
-        stdin: `Client: ${name}\n\nOwner: dev\n\nRoot: ${root}\n\nView:\n${view}`,
+        stdin: `Client: ${name}\n\nOwner: dev\n\nRoot: ${root}\n\nLineEnd: unix\n\nView:\n${view}`,
       });
     mkdirSync(join(source.cwd, "a"), { recursive: true });
     mkdirSync(cwd, { recursive: true });
