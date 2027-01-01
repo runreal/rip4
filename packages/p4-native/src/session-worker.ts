@@ -136,6 +136,10 @@ port.on("message", (data: Task | { shutdown: true }) => {
           throw new Error(
             "Perforce sent an output record larger than rip4's 16 MiB bound; the command was stopped",
           );
+        if (status === RunStatus.Backlog)
+          throw new Error(
+            "Parallel transfer left more than 16 MiB of messages waiting to be read; the command was stopped",
+          );
         if (alive()) {
           if (status === RunStatus.Disconnected) {
             // Reconnect at most once for future commands. Never replay the

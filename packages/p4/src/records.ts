@@ -212,6 +212,13 @@ export const SyncSchema = schema("sync", {
 });
 export type SyncedFile = Infer<typeof SyncSchema>;
 
+/** What `sync -q` sends in place of the files; nothing when there is nothing to do. */
+export const SyncTotalsSchema = schema("sync", {
+  totalFileCount: int,
+  totalFileSize: int,
+  change: opt(int),
+});
+
 export const PrintSchema = schema("print", {
   depotFile: str,
   // `none` for a file that a shelf adds.

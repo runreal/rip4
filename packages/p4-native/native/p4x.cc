@@ -49,13 +49,16 @@ class ExternalSSO final : public ClientSSO {
     }
 };
 
-// Where a running command's output and prompts go. Both are called on the thread
-// that runs the command only.
+// Where a running command's output and prompts go. Prompts, and output unless
+// anyThread() says otherwise, come from the thread that runs the command only.
+// Calls never overlap: StreamingUser makes them one at a time.
 class StreamingSink {
   public:
     virtual ~StreamingSink() = default;
     // Returns false to stop the command.
     virtual bool output(std::string &bytes) = 0;
+    // Whether output() may be called, and may wait, on any thread.
+    virtual bool anyThread() const { return false; }
     // Returns the answer's length, or -1 to refuse.
     virtual int prompt(int kind, const char *text, size_t length, int noEcho, char *answer, size_t capacity) = 0;
 };
@@ -121,8 +124,12 @@ bool requested(const volatile int32_t *word) {
 // and its KeepAlive while the thread that runs the command waits in join(). The
 // callbacks of p4x_run may be bound to that waiting thread, so calling them from
 // a transfer thread can deadlock. Every entry point therefore takes one lock,
-// and only the owning thread uses the sink; other threads buffer and read the
-// shared cancel word.
+// and for such a sink the other threads buffer, up to a limit, and read the
+// shared cancel word. The queue of p4x_exec takes output from any thread. Observed
+// there: the record of each file comes on the owning thread, but the error of each
+// file that could not be written comes on a transfer thread, so a sync can have as
+// many of those as files. A transfer thread that waits for room in the queue holds
+// the lock; the thread that polls never takes it, and a cancel ends the wait.
 class StreamingUser final : public ClientUser, public KeepAlive {
   public:
     StreamingUser(const char *input, size_t length, const volatile int32_t *cancel,
@@ -159,6 +166,10 @@ class StreamingUser final : public ClientUser, public KeepAlive {
         Guard hold(lock);
         return oversize;
     }
+    bool backlogged() {
+        Guard hold(lock);
+        return backlog;
+    }
     bool rejectedUrl() {
         Guard hold(lock);
         return urlRejected;
@@ -166,7 +177,7 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     bool flush() {
         Guard hold(lock);
         if (!live()) return false;
-        if (!owner()) return true; // the owner sends it after join()
+        if (!sends()) return true; // the owner sends it after join()
         first = false;
         last = Clock::now();
         if (!out.empty()) {
@@ -374,6 +385,7 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     bool progressEnabled;
     bool stopped = false;
     bool oversize = false;
+    bool backlog = false;
     bool urlRejected = false;
     bool mergeManual = false;
     std::string resolving; // clientFile of the last tagged record
@@ -382,11 +394,12 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     const std::thread::id ownerThread;
     size_t recordAt = 0;
     bool owner() const { return std::this_thread::get_id() == ownerThread; }
+    bool sends() const { return owner() || sink.anyThread(); }
     bool begin(int kind) {
         if (!live()) return false;
-        // Transfer threads cannot flush; bound what they may buffer.
-        if (!owner() && out.size() >= kMaxBatch - kBatch) {
-            oversize = stopped = true;
+        // Bound what threads that cannot flush may buffer.
+        if (!sends() && out.size() >= kMaxBatch - kBatch) {
+            backlog = stopped = true;
             return false;
         }
         recordAt = out.size();
@@ -426,10 +439,13 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     void u64(uint64_t value) { for (unsigned i = 0; i < 8; ++i) out.push_back((char)(value >> (8 * i))); }
     void bytes(const char *data, size_t length) {
         if (stopped) return;
-        // A transfer thread can start a record behind many others that it could not flush.
-        if (length > kMaxRecord || out.size() - recordAt + 4 + length > kMaxRecord ||
-            out.size() + 4 + length > kMaxBatch) {
+        if (length > kMaxRecord || out.size() - recordAt + 4 + length > kMaxRecord) {
             oversize = stopped = true;
+            return;
+        }
+        // The record fits by itself, but not behind others that could not be flushed.
+        if (out.size() + 4 + length > kMaxBatch) {
+            backlog = stopped = true;
             return;
         }
         u32((uint32_t)length);
@@ -611,6 +627,7 @@ class PullSink final : public StreamingSink {
     bool output(std::string &bytes) override {
         return push({P4X_EVENT_OUTPUT, 0, std::move(bytes)});
     }
+    bool anyThread() const override { return true; }
     int prompt(int kind, const char *text, size_t length, int noEcho, char *into, size_t capacity) override {
         const bool merge = kind == P4X_PROMPT_MERGE;
         {
@@ -747,6 +764,7 @@ static int runUnguarded(p4x_conn *conn, const char *command, const char *args, s
     conn->api.Run(command, &ui);
     conn->api.SetBreak(nullptr);
     if (ui.oversized()) return P4X_RUN_OVERSIZE;
+    if (ui.backlogged()) return P4X_RUN_BACKLOG;
     if (ui.rejectedUrl()) return P4X_RUN_STOPPED;
     if (!ui.flush()) return P4X_RUN_CANCELLED;
     return conn->api.Dropped() ? P4X_RUN_DISCONNECTED : P4X_RUN_COMPLETE;

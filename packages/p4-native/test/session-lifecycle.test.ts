@@ -222,7 +222,7 @@ test("async prompt answers travel back through the native callback", async () =>
 
 // R09-1. Observed on p4d 2026.1/3141402 with the pinned P4API: with the server's
 // automatic parallel settings, P4API's own transfer threads call the ClientUser
-// and its KeepAlive while p4x_run waits in join(). Before the shim confined its
+// and its KeepAlive while the thread of the command waits in join(). Before the shim confined its
 // FFI callbacks to the calling thread this deadlocked once a transfer outlived
 // the 50 ms flush interval; before that, typed sync and submit forced
 // --parallel=0. The files are sized so the transfer threads outlive it.
@@ -302,6 +302,89 @@ test("typed native sync and submit follow the server's automatic parallel transf
   } finally {
     await p4.close();
     await link.close();
+    await lab.stop();
+  }
+}, 60000);
+
+// Observed on p4d 2026.1/3141402: the thread of the command gets the record of each file, but the
+// error of each file that cannot be written comes on a transfer thread, while the former waits in
+// join(). Those were held until the end, and above 16 MiB of them the sync was stopped.
+test("a parallel sync delivers the error of every file, and cancels while errors wait", async () => {
+  const lab = await LabServer.start();
+  const client = "many-errors";
+  const cwd = lab.workspaceRoot(client);
+  const settings = { port: lab.p4port, user: "dev", client, cwd, env: lab.env() };
+  const p4 = new P4(openTestHost(settings));
+  const names = 200,
+    copies = 130,
+    count = names * copies;
+  try {
+    // Without the last one, a sync of so few bytes is not parallel.
+    for (const name of ["max=4", "threads=4", "min=2", "minsize=1"])
+      await lab.p4(["configure", "set", `net.parallel.${name}`]);
+    // Long local paths make long messages, so that fewer files are needed.
+    const long = Array.from({ length: 3 }, (_, i) => String(i).repeat(200)).join("/");
+    const source = { client: "source", cwd: lab.workspaceRoot("source") };
+    const spec = (name: string, root: string, view: string) =>
+      lab.p4(["client", "-i"], {
+        stdin: `Client: ${name}\n\nOwner: dev\n\nRoot: ${root}\n\nView:\n${view}`,
+      });
+    mkdirSync(join(source.cwd, "a"), { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    await spec(source.client, source.cwd, "\t//depot/... //source/...\n");
+    await spec(
+      client,
+      cwd,
+      `\t//depot/many/... //${client}/blocked/${long}/...\n\t//depot/a/... //${client}/a/...\n`,
+    );
+    for (let i = 0; i < names; i++) writeFileSync(join(source.cwd, "a", `${i}.txt`), `${i}\n`);
+    await lab.p4(["-q", "add", "a/..."], source);
+    await lab.p4(["-q", "submit", "-d", "Files"], source);
+    const populate = (from: string, to: string) =>
+      lab.p4(["-q", "populate", "-d", "Copies", `//depot/${from}/...`, `//depot/${to}/...`]);
+    for (let i = 0; i < 10; i++) await populate("a", `tens/${i}`);
+    for (let i = 0; i < copies / 10; i++) await populate("tens", `many/${i}`);
+    // A file in the place of their directory: none of the copies can be written.
+    writeFileSync(join(cwd, "blocked"), "");
+
+    let files = 0,
+      errors = 0,
+      bytes = 0;
+    for await (const event of p4.outputs("sync", ["//depot/..."])) {
+      if (event.kind === "stat") files++;
+      if (event.kind !== "message" || event.severity < 3) continue;
+      errors++;
+      bytes += event.text.length;
+    }
+    expect(files).toBe(count + names);
+    expect(errors).toBe(count);
+    expect(bytes).toBeGreaterThan(16 * 1024 * 1024);
+    // The files that can be written are there, and only those are in the have list.
+    for (let i = 0; i < names; i++)
+      expect(readFileSync(join(cwd, "a", `${i}.txt`), "utf8")).toBe(`${i}\n`);
+    const have = await lab.p4(["-F", "%depotFile%", "have"], settings);
+    expect(have.stdout.trim().split("\n")).toHaveLength(names);
+
+    // Not reading stops the transfer threads at the full queue; a cancel must still end them.
+    const controller = new AbortController();
+    let cancelled = 0;
+    await expect(
+      (async () => {
+        for await (const event of p4.outputs("sync", ["//depot/..."], {
+          signal: controller.signal,
+        })) {
+          if (event.kind !== "message") continue;
+          await delay(300);
+          cancelled = performance.now();
+          controller.abort();
+        }
+      })(),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    // Below the 2 seconds after which the host gives up on a connection.
+    expect(performance.now() - cancelled).toBeLessThan(1500);
+    expect((await p4.info()).clientName).toBe(client);
+  } finally {
+    await p4.close();
     await lab.stop();
   }
 }, 60000);

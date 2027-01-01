@@ -30,6 +30,7 @@ export const RunStatus = {
   Cancelled: 2,
   Oversize: 3,
   Stopped: 4,
+  Backlog: 5,
 } as const;
 export type RunStatus = (typeof RunStatus)[keyof typeof RunStatus];
 export type NativePrompt = ({ kind: "text" } & Prompt) | { kind: "merge"; files: MergeFiles };

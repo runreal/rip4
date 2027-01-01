@@ -4,7 +4,7 @@
 // sends that the schema does not declare fails the test.
 import { writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LabServer, seed, type Seeded } from "@rip4/testkit";
 import {
@@ -36,7 +36,9 @@ import {
   property,
   streams,
   switchStream,
+  syncArgs,
   syncEvents,
+  syncQuiet,
   where,
   workspaceSpec,
   type ConnectionSettings,
@@ -724,6 +726,33 @@ export function transportConformance(name: string, factory: TransportFactory): v
       expect(preview.flatMap((row) => (row.kind === "file" ? [row.file.depotFile] : []))).toEqual(
         expect.arrayContaining(["//depot/src/app.ts"]),
       );
+      // Quiet: totals in place of the files, one record for each path that has something to do.
+      const parallel = { threads: 2, batch: 1, min: 1, minSize: 1 };
+      const both = ["//depot/src/...", "//depot/README.md"];
+      await server.p4(["configure", "set", "net.parallel.max=2"]);
+      expect(await syncQuiet(narrow, both, { populate: true, parallel })).toEqual({
+        files: 2,
+        bytes: 116,
+        failures: 0,
+      });
+      expect(await have(narrow, ["//conf-narrow/..."]).catch(() => [])).toEqual([]);
+      const notices: string[] = [];
+      chmodSync(join(root, "README.md"), 0o644);
+      const blocked = await syncQuiet(narrow, both, {
+        parallel,
+        onNotice: (notice) => notices.push(`${notice.reason} ${notice.path}`),
+      });
+      expect(blocked.failures).toBe(1);
+      expect(notices).toEqual([`clobber ${join(root, "README.md")}`]);
+      expect((await syncQuiet(narrow, both, { force: true, parallel: false })).failures).toBe(0);
+      expect(await syncQuiet(narrow, both)).toEqual({ files: 0, bytes: 0, failures: 0 });
+      await server.p4(["configure", "unset", "net.parallel.max"]);
+      expect(syncArgs(["a"], { parallel: { threads: 4, batchSize: 9, minSize: 7 } })).toEqual([
+        "--parallel=threads=4,batchsize=9,minsize=7",
+        "a",
+      ]);
+      expect(() => syncArgs([], { parallel: { threads: 0 } })).toThrow(/threads/);
+      expect(() => syncArgs([], { populate: true, force: true })).toThrow(/Populate/);
       await server.p4(["client", "-d", "conf-narrow"]);
 
       await server.p4(["depot", "-i"], {
