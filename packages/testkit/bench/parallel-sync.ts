@@ -165,8 +165,11 @@ const digest = async (path: string) => {
 };
 
 const free = await statfs(process.cwd());
-const need = files * Math.max(size, 4096) * 1.5;
-if (free.bavail * free.bsize < need * 2) throw new Error("Not enough free disk for this workload");
+const large = files * size > 2e9;
+// Large samples are deleted one by one, and small ones together at the end.
+const need = files * Math.max(size, 4096) * (large ? 1.3 : modes.length * rounds + 1);
+if (free.bavail * free.bsize < need * 1.2)
+  throw new Error("Not enough free disk for this workload");
 
 const lab = await LabServer.start();
 try {
@@ -303,8 +306,7 @@ try {
         ...(native && stdout ? { consumer: JSON.parse(stdout.trim().split("\n").at(-1)!) } : {}),
         ...(stderr ? { stderr } : {}),
       });
-      // Large data goes before the next sample; small files go with the server at the end.
-      if (files * size > 2e9) await rm(ws.cwd, { recursive: true, force: true });
+      if (large) await rm(ws.cwd, { recursive: true, force: true });
     }
   }
 } finally {
