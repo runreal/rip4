@@ -155,13 +155,12 @@ export interface Transport {
  * What the server says itself, such as an untrusted certificate, is a `P4CommandError`.
  */
 export class P4ConnectionError extends Error {
-  constructor(
-    readonly during: "connect" | "command",
-    message: string,
-    options?: ErrorOptions,
-  ) {
+  readonly during: "connect" | "command";
+
+  constructor(during: "connect" | "command", message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "P4ConnectionError";
+    this.during = during;
   }
 }
 
