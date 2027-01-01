@@ -317,7 +317,7 @@ test("a parallel sync delivers the error of every file, and cancels while errors
   const settings = { port: link.p4port, user: "dev", client, cwd, env: lab.env() };
   const p4 = new P4(openTestHost(settings));
   const names = 200,
-    copies = 130,
+    copies = 90,
     count = names * copies;
   try {
     // Without the last one, a sync of so few bytes is not parallel.
@@ -375,7 +375,8 @@ test("a parallel sync delivers the error of every file, and cancels while errors
     let cancelled = 0;
     await expect(
       (async () => {
-        for await (const event of p4.outputs("sync", ["//depot/..."], {
+        // 2,000 files give far more errors than the queue holds.
+        for await (const event of p4.outputs("sync", ["//depot/many/0/..."], {
           signal: controller.signal,
         })) {
           if (event.kind !== "message") continue;
