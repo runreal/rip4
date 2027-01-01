@@ -22,7 +22,7 @@
 extern "C" {
 #endif
 
-#define P4X_ABI_VERSION 7
+#define P4X_ABI_VERSION 8
 #if defined(_WIN32)
 #define P4X_API __declspec(dllexport)
 #else

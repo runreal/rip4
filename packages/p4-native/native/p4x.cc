@@ -51,7 +51,7 @@ class ExternalSSO final : public ClientSSO {
 
 // Where a running command's output and prompts go. Prompts, and output unless
 // anyThread() says otherwise, come from the thread that runs the command only.
-// Calls never overlap: StreamingUser makes them one at a time.
+// StreamingUser makes the calls of output() one at a time.
 class StreamingSink {
   public:
     virtual ~StreamingSink() = default;
@@ -141,26 +141,34 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     }
 
     void HandleUrl(const StrPtr *) override {
-        Guard hold(lock);
-        const char *text = "rip4: Perforce SSO requires your usual Perforce login tool.";
-        OutputError(text);
-        // Flush the diagnostic and stop KeepAlive so P4API aborts instead of
-        // waiting on a browser-based SSO server (Helix Authentication Service).
-        if (flush()) urlRejected = true;
-        stopped = true;
+        contained([&] {
+            Guard hold(lock);
+            const char *text = "rip4: Perforce SSO requires your usual Perforce login tool.";
+            OutputError(text);
+            // Flush the diagnostic and stop KeepAlive so P4API aborts instead of
+            // waiting on a browser-based SSO server (Helix Authentication Service).
+            if (flush()) urlRejected = true;
+            stopped = true;
+        });
     }
     int PollMs() override { return 25; }
     // The keep-alive poll: P4API calls this while it waits on the server, so
     // a quiet stream still delivers what it has every kFlushAfter.
     int IsAlive() override {
-        Guard hold(lock);
-        if (live() && !out.empty() && Clock::now() - last >= kFlushAfter) flush();
-        return !stopped;
+        contained([&] {
+            Guard hold(lock);
+            if (live() && !out.empty() && Clock::now() - last >= kFlushAfter) flush();
+        });
+        return live();
     }
     bool live() {
         Guard hold(lock);
         if (!stopped && requested(cancel)) stopped = true;
         return !stopped;
+    }
+    bool hasFailed() {
+        Guard hold(lock);
+        return failed;
     }
     bool oversized() {
         Guard hold(lock);
@@ -189,43 +197,31 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     void InputData(StrBuf *buffer, Error *) override { buffer->Set(form.data(), (p4size_t)form.size()); }
 
     void OutputStat(StrDict *values) override {
-        Guard hold(lock);
-        if (!begin(P4X_STAT)) return;
-        size_t countAt = out.size();
-        u32(0);
-        uint32_t count = 0;
-        StrRef key, value;
-        for (int i = 0; values->GetVar(i, key, value); ++i) {
-            if (key == "func" || key == "specdef" || key == "specFormatted") continue;
-            if (key == "clientFile") resolving.assign(value.Text(), value.Length());
-            bytes(key.Text(), key.Length());
-            bytes(value.Text(), value.Length());
-            if (stopped) return;
-            ++count;
-        }
-        for (unsigned i = 0; i < 4; ++i) out[countAt + i] = (char)(count >> (8 * i));
-        emit();
+        contained([&] { stat(values); });
     }
-
     void OutputInfo(char level, const char *data) override {
-        Guard hold(lock);
-        if (!begin(P4X_INFO)) return;
-        u32((uint32_t)(level >= '0' && level <= '9' ? level - '0' : 0));
-        bytes(data, std::strlen(data));
-        emit();
+        contained([&] { info(level, data); });
     }
 
-    void HandleError(Error *error) override { message(error); }
+    void HandleError(Error *error) override {
+        contained([&] { message(error); });
+    }
     void Message(Error *error) override {
         if (error->IsInfo()) {
             StrBuf text;
             error->Fmt(&text, EF_PLAIN);
             OutputInfo((char)('0' + error->GetGeneric()), text.Text());
-        } else message(error);
+        } else HandleError(error);
     }
-    void OutputError(const char *text) override { message(3, 0, {}, text, std::strlen(text)); }
-    void OutputText(const char *data, int length) override { payload(P4X_TEXT, data, length); }
-    void OutputBinary(const char *data, int length) override { payload(P4X_BINARY, data, length); }
+    void OutputError(const char *text) override {
+        contained([&] { message(3, 0, {}, text, std::strlen(text)); });
+    }
+    void OutputText(const char *data, int length) override {
+        contained([&] { payload(P4X_TEXT, data, length); });
+    }
+    void OutputBinary(const char *data, int length) override {
+        contained([&] { payload(P4X_BINARY, data, length); });
+    }
 
     void Prompt(Error *msg, StrBuf &response, int secret, Error *e) override {
         StrBuf text;
@@ -358,14 +354,16 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     ClientProgress *CreateProgress(int type, P4INT64 size) override;
 
     void progress(unsigned unit, uint64_t done, uint64_t total, bool finished, const std::string &description) {
-        Guard hold(lock);
-        if (!unit || !owner() || !begin(P4X_PROGRESS)) return;
-        u32(unit);
-        u64(done);
-        u64(total);
-        u32(finished ? 1 : 0);
-        bytes(description.data(), description.size());
-        flush();
+        contained([&] {
+            Guard hold(lock);
+            if (!unit || !owner() || !begin(P4X_PROGRESS)) return;
+            u32(unit);
+            u64(done);
+            u64(total);
+            u32(finished ? 1 : 0);
+            bytes(description.data(), description.size());
+            flush();
+        });
     }
 
   private:
@@ -377,6 +375,17 @@ class StreamingUser final : public ClientUser, public KeepAlive {
         diff.CloseOutput(e);
     }
     using Guard = std::lock_guard<std::recursive_mutex>;
+    // P4API calls this class on threads of its own, where an exception would end the
+    // process, and one that unwinds P4API on the owning thread would destroy this
+    // object under them. So an exception ends the command, and goes no further.
+    template <typename Body> void contained(Body body) noexcept {
+        try {
+            body();
+        } catch (...) {
+            Guard hold(lock);
+            failed = stopped = true;
+        }
+    }
     std::recursive_mutex lock;
     std::string out;
     std::string form;
@@ -386,6 +395,7 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     bool stopped = false;
     bool oversize = false;
     bool backlog = false;
+    bool failed = false;
     bool urlRejected = false;
     bool mergeManual = false;
     std::string resolving; // clientFile of the last tagged record
@@ -397,6 +407,8 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     bool sends() const { return owner() || sink.anyThread(); }
     bool begin(int kind) {
         if (!live()) return false;
+        // The owner first sends what such threads left, so that its record fits.
+        if (sends() && out.size() >= kBatch && !flush()) return false;
         // Bound what threads that cannot flush may buffer.
         if (!sends() && out.size() >= kMaxBatch - kBatch) {
             backlog = stopped = true;
@@ -408,6 +420,31 @@ class StreamingUser final : public ClientUser, public KeepAlive {
     }
     void emit() {
         if (first || out.size() >= kBatch || Clock::now() - last >= kFlushAfter) flush();
+    }
+    void stat(StrDict *values) {
+        Guard hold(lock);
+        if (!begin(P4X_STAT)) return;
+        size_t countAt = out.size();
+        u32(0);
+        uint32_t count = 0;
+        StrRef key, value;
+        for (int i = 0; values->GetVar(i, key, value); ++i) {
+            if (key == "func" || key == "specdef" || key == "specFormatted") continue;
+            if (key == "clientFile") resolving.assign(value.Text(), value.Length());
+            bytes(key.Text(), key.Length());
+            bytes(value.Text(), value.Length());
+            if (stopped) return;
+            ++count;
+        }
+        for (unsigned i = 0; i < 4; ++i) out[countAt + i] = (char)(count >> (8 * i));
+        emit();
+    }
+    void info(char level, const char *data) {
+        Guard hold(lock);
+        if (!begin(P4X_INFO)) return;
+        u32((uint32_t)(level >= '0' && level <= '9' ? level - '0' : 0));
+        bytes(data, std::strlen(data));
+        emit();
     }
     // One server error can carry several parts (one ErrorId each) that Fmt
     // joins into one text. Report every part's code, in GetId order: observed
@@ -763,6 +800,7 @@ static int runUnguarded(p4x_conn *conn, const char *command, const char *args, s
     conn->api.SetArgv((int)argv.size(), argv.data());
     conn->api.Run(command, &ui);
     conn->api.SetBreak(nullptr);
+    if (ui.hasFailed()) return P4X_RUN_DISCONNECTED;
     if (ui.oversized()) return P4X_RUN_OVERSIZE;
     if (ui.backlogged()) return P4X_RUN_BACKLOG;
     if (ui.rejectedUrl()) return P4X_RUN_STOPPED;

@@ -313,7 +313,8 @@ test("a parallel sync delivers the error of every file, and cancels while errors
   const lab = await LabServer.start();
   const client = "many-errors";
   const cwd = lab.workspaceRoot(client);
-  const settings = { port: lab.p4port, user: "dev", client, cwd, env: lab.env() };
+  const link = await delayedLink(lab.port, 0);
+  const settings = { port: link.p4port, user: "dev", client, cwd, env: lab.env() };
   const p4 = new P4(openTestHost(settings));
   const names = 200,
     copies = 130,
@@ -347,6 +348,8 @@ test("a parallel sync delivers the error of every file, and cancels while errors
     // A file in the place of their directory: none of the copies can be written.
     writeFileSync(join(cwd, "blocked"), "");
 
+    await p4.info();
+    const before = link.stats().connections;
     let files = 0,
       errors = 0,
       bytes = 0;
@@ -356,6 +359,8 @@ test("a parallel sync delivers the error of every file, and cancels while errors
       errors++;
       bytes += event.text.length;
     }
+    // The connection of the transfer lane, and those of the transfer threads.
+    expect(link.stats().connections - before).toBeGreaterThan(2);
     expect(files).toBe(count + names);
     expect(errors).toBe(count);
     expect(bytes).toBeGreaterThan(16 * 1024 * 1024);
@@ -385,6 +390,7 @@ test("a parallel sync delivers the error of every file, and cancels while errors
     expect((await p4.info()).clientName).toBe(client);
   } finally {
     await p4.close();
+    await link.close();
     await lab.stop();
   }
 }, 60000);

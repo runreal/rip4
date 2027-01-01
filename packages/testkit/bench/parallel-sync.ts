@@ -38,20 +38,25 @@ if (process.argv[2] === "consume") {
       env: process.env as Record<string, string>,
     }),
   );
-  let records = 0;
+  let records = 0,
+    errors = 0;
   const messages: string[] = [];
   let failure: string | undefined;
-  const start = performance.now();
+  let start = performance.now();
   try {
     await p4.info();
+    start = performance.now();
     for await (const event of p4.outputs("sync", flags)) {
       if (event.kind === "stat" && event.record.depotFile) records++;
-      else if (event.kind === "message" && messages.length < 5) messages.push(event.text);
+      else if (event.kind === "message") {
+        if (event.severity >= 3) errors++;
+        if (messages.length < 5) messages.push(event.text);
+      }
     }
   } catch (error) {
     failure = (error as Error).message;
   }
-  log({ records, messages, failure, commandMs: Math.round(performance.now() - start) });
+  log({ records, errors, messages, failure, commandMs: Math.round(performance.now() - start) });
   await p4.close();
   process.exit(0);
 }
@@ -173,7 +178,7 @@ const digest = async (path: string) => {
 };
 
 const free = await statfs(process.cwd());
-const large = files * size > 2e9;
+const large = files * Math.max(size, 4096) > 2e9;
 // Large samples are deleted one by one, and small ones together at the end.
 const need = files * Math.max(size, 4096) * (large ? 1.3 : modes.length * rounds + 1);
 if (free.bavail * free.bsize < need * 1.2)
@@ -243,7 +248,7 @@ try {
         // Every file fails by itself: a writable file is in its place.
         for (let i = 0; i < files; i++) {
           const path = join(ws.cwd, `c${Math.floor(i / unique)}`, name(i % unique));
-          if (i % DIRECTORY === 0) await mkdir(join(path, ".."), { recursive: true });
+          if ((i % unique) % DIRECTORY === 0) await mkdir(join(path, ".."), { recursive: true });
           await writeFile(path, "mine");
         }
       }
@@ -273,7 +278,7 @@ try {
               RIP4_TRACE: process.env.RIP4_TRACE,
             },
           );
-      // Every file with its size, a sample of the contents, and the server's have list.
+      // The number of files, the size and contents of one in each folder, and the server's have list.
       let found = 0,
         wrong = 0;
       for (let i = 0; i < copies; i++) {

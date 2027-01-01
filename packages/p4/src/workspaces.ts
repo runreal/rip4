@@ -73,10 +73,10 @@ function parallelArg(parallel: ParallelSync | false): string {
   if (!parallel) return "--parallel=0";
   const { threads, batch, batchSize, min, minSize } = parallel;
   const limits = Object.entries({ threads, batch, batchsize: batchSize, min, minsize: minSize });
-  const given = limits.filter(([, value]) => value !== undefined);
+  const given = limits.filter(([name, value]) => name === "threads" || value !== undefined);
   for (const [name, value] of given)
-    if (!Number.isSafeInteger(value) || value! < 1)
-      throw new Error(`Parallel sync needs a whole number above 0 for ${name}`);
+    if (!Number.isInteger(value) || value! < 1 || value! > 0x7fffffff)
+      throw new Error(`Parallel sync needs a whole number from 1 to 2147483647 for ${name}`);
   return `--parallel=${given.map(([name, value]) => `${name}=${value}`).join(",")}`;
 }
 
@@ -250,7 +250,7 @@ export async function* syncEvents(
   }
 }
 
-type SyncNotice = Extract<SyncEvent, { kind: "notice" }>;
+export type SyncNotice = Extract<SyncEvent, { kind: "notice" }>;
 function syncNotice({ kind: _kind, ...message }: Extract<Output, { kind: "message" }>): SyncNotice {
   const path = /^Can(?:not|'t) clobber writable file ([\s\S]+)$/i.exec(message.text)?.[1];
   return { kind: "notice", message, ...(path ? { path, reason: "clobber" } : {}) };
@@ -271,7 +271,8 @@ export interface QuietSync {
  * `sync -q`: the server does not send a record for each file, only how many there are. The sync
  * is complete if this resolves with no `failures`. An independent check is to call it again: a
  * complete workspace has 0 `files` left. That does not work after `populate`, which leaves the
- * server no list of what the workspace has; compare the files on disk with `filesStream` then.
+ * server no list of what the workspace has; compare the disk with the `clientFile` and `fileSize` of
+ * `syncStream` with `populate` and `preview` then.
  */
 export async function syncQuiet(
   p4: P4,
