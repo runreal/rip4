@@ -1,7 +1,22 @@
 import { expect, test } from "vite-plus/test";
-import { MarshalDecoder, encodeMarshal, rawBytes, windowsCodePage } from "@rip4/p4";
+import {
+  P4ConnectionError,
+  MarshalDecoder,
+  encodeMarshal,
+  rawBytes,
+  windowsCodePage,
+} from "@rip4/p4";
 import { encodeForm } from "../src/form.ts";
-import { FrameReader, Kind, MAX_BODY, frame, outputs } from "../src/wire.ts";
+import {
+  FrameReader,
+  Kind,
+  MAX_BODY,
+  frame,
+  json,
+  outputs,
+  requestError,
+  requestFailure,
+} from "../src/wire.ts";
 
 test("binary frames are independent of pipe chunk boundaries", () => {
   const bytes = Buffer.concat([
@@ -18,6 +33,17 @@ test("binary frames are independent of pipe chunk boundaries", () => {
     [Kind.Output, 9, [1, 255, 0]],
     [Kind.Done, 9, []],
   ]);
+});
+
+test("a failed request says whether the connection was lost", () => {
+  for (const error of [
+    new Error("no"),
+    new P4ConnectionError("connect", "none"),
+    new P4ConnectionError("command", "lost"),
+  ])
+    expect(requestError(json(requestFailure(error)))).toStrictEqual(error);
+  for (const body of [null, {}, { message: "no", lost: "other" }])
+    expect(() => requestError(json(body))).toThrow("invalid rip4 host error");
 });
 
 test("malformed or truncated frames do not grow an unbounded buffer", () => {

@@ -17,6 +17,7 @@ import { encodeMarshal, MarshalDecoder, type MarshalRecord } from "./marshal.ts"
 import {
   rawBytes,
   setField,
+  P4ConnectionError,
   PROG_NAME,
   PROG_VERSION,
   type ConnectionSettings,
@@ -147,7 +148,8 @@ export class CliTransport implements Transport {
       page = await findPage?.();
       findPage = undefined;
     }
-    const argv = ["-G", `-zprog=${PROG_NAME}`, `-zversion=${PROG_VERSION}`];
+    const { program = PROG_NAME, programVersion = PROG_VERSION } = this.options;
+    const argv = ["-G", `-zprog=${program}`, `-zversion=${programVersion}`];
     if (port) argv.push("-p", port);
     if (user) argv.push("-u", user);
     if (client) argv.push("-c", client);
@@ -231,8 +233,13 @@ export class CliTransport implements Transport {
       run.signal?.throwIfAborted();
       if (spawnError) throw spawnError;
       if (decoder.pending) throw new Error(`p4 ${command}: truncated -G output`);
-      if (code !== 0 && !emitted)
-        throw new Error(`p4 ${command} exited ${code}: ${stderr.toString().trim()}`);
+      if (code !== 0 && !emitted) {
+        const message = `p4 ${command} exited ${code}: ${stderr.toString().trim()}`;
+        // From p4 itself, before it has a server that could say anything.
+        if (stderr.includes("Connect to server failed"))
+          throw new P4ConnectionError("connect", message);
+        throw new Error(message);
+      }
     } catch (error) {
       run.signal?.throwIfAborted();
       throw error;

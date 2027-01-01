@@ -1,5 +1,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { FfiConnection, RunStatus } from "./ffi-transport.ts";
+import { P4ConnectionError } from "@rip4/p4";
+import { requestFailure } from "./wire.ts";
 import { Slot, type Task, type WorkerEvent } from "./session-control.ts";
 
 let connection: FfiConnection | undefined;
@@ -141,7 +143,10 @@ port.on("message", (data: Task | { shutdown: true }) => {
             try {
               connect(connection, data);
             } catch {}
-            throw new Error("P4API connection dropped; command not replayed");
+            throw new P4ConnectionError(
+              "command",
+              "P4API connection dropped; command not replayed",
+            );
           }
           throw new Error("P4API stream interrupted");
         }
@@ -150,6 +155,6 @@ port.on("message", (data: Task | { shutdown: true }) => {
     post({ type: "done" });
   } catch (error) {
     connection?.reset();
-    post({ type: "done", error: (error as Error).message });
+    post({ type: "done", error: requestFailure(error) });
   }
 });

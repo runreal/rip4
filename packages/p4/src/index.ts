@@ -16,9 +16,11 @@ export {
 export {
   P4,
   P4CommandError,
+  P4SizeLimitError,
   type CommandResult,
   type P4Message,
   type P4Options,
+  type PrintOptions,
   type StreamOptions,
 } from "./client.ts";
 export { CliTransport, type CliTransportOptions } from "./cli-transport.ts";

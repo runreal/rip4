@@ -316,6 +316,10 @@ test("the host bounds a connect P4API does not, and stuck connects leave the liv
       );
       for (const result of results) {
         expect(result.status).toBe("rejected");
+        expect((result as PromiseRejectedResult).reason).toMatchObject({
+          name: "P4ConnectionError",
+          during: "connect",
+        });
         expect(String((result as PromiseRejectedResult).reason)).toMatch(
           /could not connect to ssl:127\.0\.0\.1:\d+ within 1 seconds/,
         );

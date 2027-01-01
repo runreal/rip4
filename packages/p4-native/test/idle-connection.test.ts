@@ -154,7 +154,11 @@ test("a change sent on a connection that just dropped is not sent again", async 
     await session.p4.info();
     session.drop();
     // Too soon to be checked first.
-    await expect(session.create("Just dropped")).rejects.toThrow("command not replayed");
+    await expect(session.create("Just dropped")).rejects.toMatchObject({
+      name: "P4ConnectionError",
+      during: "command",
+      message: expect.stringContaining("command not replayed"),
+    });
     await session.p4.info();
     expect(await session.created("Just dropped")).toBe(0);
   } finally {

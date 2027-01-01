@@ -1,6 +1,7 @@
 // P4API calls block this worker only. The host can always publish cancellation,
 // credits and prompt answers through shared memory while the call is in progress.
 import type { CommandArg, MergeFiles, TaggedRecord } from "@rip4/p4";
+import type { RequestFailure } from "./wire.ts";
 export const Slot = {
   Cancel: 0,
   Credit: 1,
@@ -21,6 +22,8 @@ export interface HostSettings {
   charset?: string;
   host?: string;
   cwd?: string;
+  program?: string;
+  programVersion?: string;
   /** The Windows code page of names, on a non-Unicode server. */
   codePage?: string;
   /** The Windows code page that P4API opens files in, unless a charset is set. */
@@ -43,4 +46,4 @@ export type WorkerEvent =
   /** ClientApi::Init started or returned (the host bounds the time between). */
   | { type: "connecting" }
   | { type: "connected" }
-  | { type: "done"; error?: string };
+  | { type: "done"; error?: RequestFailure };

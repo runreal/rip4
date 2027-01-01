@@ -1,4 +1,11 @@
-import { P4CommandError, authIssue, classifySubmit, type P4Message, type Progress } from "@rip4/p4";
+import {
+  P4CommandError,
+  P4ConnectionError,
+  authIssue,
+  classifySubmit,
+  type P4Message,
+  type Progress,
+} from "@rip4/p4";
 import { Rip4Error, type ErrorCode } from "./errors.ts";
 
 export interface ShellError {
@@ -63,11 +70,9 @@ export function errorCode(error: unknown): ErrorCode {
     const found = new Set(error.messages.map(classify));
     return PRIORITY.find((code) => found.has(code)) ?? "refused";
   }
-  // rip4's own transport failures (not server text): native connect, host exit, dropped worker.
-  if (
-    error instanceof Error &&
-    /P4API connect failed|rip4 session host exited|P4API connection dropped/.test(error.message)
-  )
+  if (error instanceof P4ConnectionError) return "network";
+  // rip4's own failure (not server text): every connection went with the host.
+  if (error instanceof Error && error.message.includes("rip4 session host exited"))
     return "network";
   return "unknown";
 }

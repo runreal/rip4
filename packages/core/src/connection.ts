@@ -1,6 +1,7 @@
 import {
   P4,
   P4CommandError,
+  P4ConnectionError,
   authIssue,
   installTrust,
   issueAllHostsTicket,
@@ -64,7 +65,7 @@ export function connectionFailureStatus(
     ((error instanceof P4CommandError &&
       !trustIssue(error) &&
       error.messages.some((message) => message.generic === 38)) ||
-      (error instanceof Error && error.message.startsWith("P4API connect failed:")))
+      (error instanceof P4ConnectionError && error.during === "connect"))
   )
     return "unreachable";
   return "connection failed";

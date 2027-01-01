@@ -38,4 +38,4 @@ scripts/docker/test.sh      # full suite in Docker
 - Library packages use only stable `node:` APIs and run compiled (`dist/`) on
   Node 24 and Electron. `node:ffi` is for `packages/testkit/src/pty.ts` only;
   `ffi-rs` stays in `packages/p4-native/src/ffi-transport.ts`.
-- The client identifies as `prog=rip4`.
+- The client identifies as `prog=rip4`, unless an application names itself (`program`).

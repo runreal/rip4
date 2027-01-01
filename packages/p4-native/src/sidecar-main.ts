@@ -13,7 +13,17 @@ import {
   type Task,
   type WorkerEvent,
 } from "./session-control.ts";
-import { FrameReader, Kind, VERSION, frame, json, parseJson, unpackArgs } from "./wire.ts";
+import {
+  FrameReader,
+  Kind,
+  VERSION,
+  frame,
+  json,
+  parseJson,
+  requestFailure,
+  unpackArgs,
+  type RequestFailure,
+} from "./wire.ts";
 
 interface Active {
   id: number;
@@ -145,11 +155,11 @@ function next(owner: Owner): void {
   };
   owner.worker.postMessage(task);
 }
-function finish(active: Active, kind: typeof Kind.Done | typeof Kind.Error, error?: string): void {
+function finish(active: Active, error?: RequestFailure): void {
   if (active.escalation) clearTimeout(active.escalation);
   if (active.connecting) clearTimeout(active.connecting);
   requests.delete(active.id);
-  send(kind, active.id, error ? Buffer.from(error) : undefined);
+  send(error ? Kind.Error : Kind.Done, active.id, error && json(error));
 }
 
 /**
@@ -157,8 +167,10 @@ function finish(active: Active, kind: typeof Kind.Done | typeof Kind.Error, erro
  * Client and cwd are rebound per command; the environment is the host's own.
  */
 function account(settings: HostSettings): string {
-  const { port, user, charset, host } = settings;
-  return JSON.stringify([port ?? "", user ?? "", charset ?? "", host ?? ""]);
+  const { port, user, charset, host, program, programVersion } = settings;
+  return JSON.stringify(
+    [port, user, charset, host, program, programVersion].map((value) => value ?? ""),
+  );
 }
 function identity(settings: HostSettings, lane: Lane): string {
   return JSON.stringify([account(settings), lane]);
@@ -216,11 +228,10 @@ function connection(key: string, settings: HostSettings): Owner {
       case "connecting":
         active.connecting ??= setTimeout(() => {
           Atomics.store(created.word, Slot.Cancel, 1);
-          retire(
-            created,
-            active,
-            `rip4: could not connect to ${active.task.settings.port ?? "the server"} within ${CONNECT_DEADLINE_MS / 1000} seconds; its connection was closed`,
-          );
+          retire(created, active, {
+            message: `rip4: could not connect to ${active.task.settings.port ?? "the server"} within ${CONNECT_DEADLINE_MS / 1000} seconds; its connection was closed`,
+            lost: "connect",
+          });
         }, CONNECT_DEADLINE_MS);
         break;
       case "connected":
@@ -234,7 +245,7 @@ function connection(key: string, settings: HostSettings): Owner {
             if (candidate.account === created.account) candidate.reconnectPending = true;
           }
         }
-        finish(active, data.error ? Kind.Error : Kind.Done, data.error);
+        finish(active, data.error);
         next(created);
         break;
     }
@@ -250,7 +261,9 @@ function connection(key: string, settings: HostSettings): Owner {
 function retire(
   owner: Owner,
   active: Active,
-  message = "Perforce did not stop after cancellation; its connection was closed",
+  failure: RequestFailure = {
+    message: "Perforce did not stop after cancellation; its connection was closed",
+  },
 ): void {
   if (owner.active !== active || owners.get(owner.key) !== owner) return;
   owners.delete(owner.key);
@@ -270,14 +283,14 @@ function retire(
     retired.delete(worker);
     worker.postMessage({ shutdown: true });
   });
-  finish(active, Kind.Error, message);
+  finish(active, failure);
   owner.active = undefined;
   if (!owner.queue.length) return;
   let fresh: Owner;
   try {
     fresh = connection(owner.key, owner.queue[0]!.task.settings);
   } catch (error) {
-    for (const queued of owner.queue) finish(queued, Kind.Error, (error as Error).message);
+    for (const queued of owner.queue) finish(queued, requestFailure(error));
     return;
   }
   for (const queued of owner.queue) queued.owner = fresh;
@@ -301,6 +314,8 @@ const SETTING_KEYS = new Set([
   "charset",
   "host",
   "cwd",
+  "program",
+  "programVersion",
   "codePage",
   "systemCodePage",
 ]);
@@ -347,7 +362,7 @@ try {
         try {
           owner = connection(identity(task.settings, request.lane), task.settings);
         } catch (error) {
-          send(Kind.Error, id, Buffer.from((error as Error).message));
+          send(Kind.Error, id, json(requestFailure(error)));
           continue;
         }
         const active: Active = { id, owner, task, prompting: false };
@@ -372,7 +387,7 @@ try {
         const queued = owner.queue.indexOf(active);
         if (queued >= 0) {
           owner.queue.splice(queued, 1);
-          finish(active, Kind.Done);
+          finish(active);
         } else if (owner.active === active && !active.escalation) {
           cancelActive(owner);
           active.escalation = setTimeout(() => retire(owner, active), CANCEL_GRACE_MS);

@@ -59,6 +59,25 @@ export class P4CommandError extends Error {
   }
 }
 
+/** The content was larger than the caller allowed; the command was cancelled. */
+export class P4SizeLimitError extends Error {
+  constructor(
+    readonly path: string,
+    readonly maxBytes: number,
+  ) {
+    super(`${path} is larger than the limit of ${maxBytes} bytes`);
+    this.name = "P4SizeLimitError";
+  }
+}
+
+export interface PrintOptions extends RunOptions {
+  /**
+   * The most bytes of content to accept, of all files together. Above it the command is
+   * cancelled while it downloads and a `P4SizeLimitError` is thrown, so no more is in memory.
+   */
+  maxBytes?: number;
+}
+
 /**
  * Options of the typed streams. A failure (severity 3 or more) for one item,
  * such as a file that cannot be clobbered during a sync, does not end the
@@ -317,8 +336,12 @@ export class P4 {
   }
 
   /** Content of file revisions, e.g. `//depot/a.txt#have`, `//depot/a.txt@=1234` (shelved). */
-  async print(paths: string[]): Promise<PrintedFile[]> {
-    const { outputs } = await this.run("print", paths);
+  async print(
+    paths: string[],
+    { maxBytes = Infinity, ...options }: PrintOptions = {},
+  ): Promise<PrintedFile[]> {
+    const failures: P4Message[] = [];
+    let size = 0;
     const files: PrintedFile[] = [];
     let chunks: Uint8Array[] = [];
     const finish = () => {
@@ -333,7 +356,7 @@ export class P4 {
       file.content = content;
       chunks = [];
     };
-    for (const output of outputs) {
+    for await (const output of this.outputs("print", paths, options)) {
       if (output.kind === "stat") {
         finish();
         files.push({
@@ -341,9 +364,16 @@ export class P4 {
           content: new Uint8Array(0),
         });
       } else if (output.kind === "text" || output.kind === "binary") {
+        size += output.data.length;
+        if (size > maxBytes)
+          throw new P4SizeLimitError(files.at(-1)?.depotFile ?? paths.join(" "), maxBytes);
         chunks.push(output.data);
+      } else if (output.kind === "message" && output.severity >= Severity.Failed) {
+        const { kind: _kind, ...message } = output;
+        failures.push(message);
       }
     }
+    if (failures.length > 0) throw new P4CommandError("print", paths, failures);
     finish();
     return files;
   }
