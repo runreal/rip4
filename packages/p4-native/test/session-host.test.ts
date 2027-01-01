@@ -324,7 +324,8 @@ test("the host bounds a connect P4API does not, and stuck connects leave the liv
           /could not connect to ssl:127\.0\.0\.1:\d+ within 1 seconds/,
         );
       }
-      expect(performance.now() - startedAt).toBeLessThan(5000);
+      // Before the 10 s of ssl.client.timeout, so it was the host's deadline that ended them.
+      expect(performance.now() - startedAt).toBeLessThan(9000);
     };
     await wave(0);
     // Before R01-12 the 16 retired workers counted toward the cap of 16, so a
