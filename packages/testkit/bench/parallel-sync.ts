@@ -117,6 +117,7 @@ interface Sample {
   lines: number;
   stderr: string;
   code: number | null;
+  cpuSeconds: number | undefined;
 }
 /** Runs a program; keeps the end of its output and counts the lines. */
 async function measure(
@@ -126,7 +127,9 @@ async function measure(
   env: NodeJS.ProcessEnv,
 ): Promise<Sample> {
   const start = performance.now();
-  const child = spawn(program, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  // The shell's `times` gives the processor time of the program and all that it waited for.
+  const shell = ["-c", '"$@"; code=$?; times >&2; exit $code', "sh", program, ...args];
+  const child = spawn("/bin/sh", shell, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   let stdout = "",
     stderr = "",
     lines = 0,
@@ -147,6 +150,10 @@ async function measure(
     child.once("close", done);
   });
   clearInterval(timer);
+  // Two lines at the end, `0m0.00s 0m0.00s`: the shell itself, then its children.
+  const times = /(\d+)m([\d.]+)s (\d+)m([\d.]+)s\s*$/.exec(stderr)?.slice(1).map(Number);
+  const cpuSeconds = times ? times[0]! * 60 + times[1]! + times[2]! * 60 + times[3]! : undefined;
+  stderr = stderr.replace(/(\S+m\S+s \S+m\S+s\s*){2}$/, "");
   return {
     ms: performance.now() - start,
     peakMiB: Math.round(peakMiB),
@@ -155,6 +162,7 @@ async function measure(
     lines,
     stderr,
     code,
+    cpuSeconds,
   };
 }
 

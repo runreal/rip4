@@ -306,7 +306,10 @@ export class P4 {
     return this.query(FstatSchema, "fstat", [...(options.sizes ? ["-Ol"] : []), ...paths]);
   }
 
-  /** `preview` reports what a sync would do without transferring files. */
+  /**
+   * `preview` reports what a sync would do without transferring files. This holds every record in
+   * memory; for very many files use `syncStream` with `onFailure`, `syncEvents` or `syncQuiet`.
+   */
   async sync(paths: string[] = [], options: SyncOptions = {}): Promise<SyncedFile[]> {
     return collect(this.syncStream(paths, options));
   }
