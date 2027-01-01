@@ -91,7 +91,8 @@ Reviews list files first and load diffs on demand.
 Set `RIP4_P4` to the absolute path of the stock `p4` executable to enable
 fallback if `libp4x` fails to load. Set `RIP4_TRANSPORT=cli` to select that
 transport explicitly. Both transports identify themselves to the server as
-`rip4` and share a conformance suite against disposable P4D servers.
+`rip4` and share a conformance suite against disposable P4D servers. An
+application names itself with `program` and `programVersion`.
 
 The TypeScript packages also work independently of the terminal UI.
 After `vp run build` they run on Node.js 24 or later and in Electron's Node mode.

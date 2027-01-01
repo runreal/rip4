@@ -1,7 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { CliTransport, P4, type ConnectionSettings, type Transport } from "@rip4/p4";
+import {
+  CliTransport,
+  P4,
+  P4ConnectionError,
+  type ConnectionSettings,
+  type Transport,
+} from "@rip4/p4";
 import { LabServer, seed } from "@rip4/testkit";
 import { openTestHost } from "../../p4-native/test/fixture-host.ts";
 import {
@@ -9,6 +15,7 @@ import {
   PlanStaleError,
   SignedOutError,
   WorkspaceMutationCoordinator,
+  connectionFailureStatus,
   errorCode,
   explainError,
   resolveSettings,
@@ -107,6 +114,10 @@ test("core's own typed errors carry their code", () => {
   expect(explainError(busy)).toMatchObject({ code: "busy", hint: expect.stringContaining("Wait") });
   expect(errorCode(new PlanStaleError("Preview again."))).toBe("plan-stale");
   expect(errorCode(new SignedOutError())).toBe("not-signed-in");
+  for (const during of ["connect", "command"] as const)
+    expect(errorCode(new P4ConnectionError(during, "no connection"))).toBe("network");
+  expect(connectionFailureStatus(new P4ConnectionError("connect", "none"))).toBe("unreachable");
+  expect(connectionFailureStatus(new Error("no thread"))).toBe("connection failed");
   expect(errorCode(new Error("rip4 session host exited (SIGKILL)"))).toBe("network");
   expect(errorCode(new Error("Enter a depot path"))).toBe("unknown");
 });

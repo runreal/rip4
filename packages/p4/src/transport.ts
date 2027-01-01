@@ -129,6 +129,10 @@ export interface ConnectionSettings {
   charset?: string;
   host?: string;
   cwd?: string;
+  /** The program name that the server logs; `rip4` when absent. */
+  program?: string;
+  /** The version of `program`; the version of rip4 when absent. */
+  programVersion?: string;
   /** Replaces the process environment for the transport (used for test isolation). */
   env?: Record<string, string>;
 }
@@ -145,7 +149,23 @@ export interface Transport {
   close(): Promise<void>;
 }
 
-/** The identity this project reports to servers (`prog`), never the stock client's. */
+/**
+ * There is no connection to the server. `connect`: none could be made, so the command
+ * was not sent. `command`: it was lost while a command ran, which may have changed something.
+ * What the server says itself, such as an untrusted certificate, is a `P4CommandError`.
+ */
+export class P4ConnectionError extends Error {
+  constructor(
+    readonly during: "connect" | "command",
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "P4ConnectionError";
+  }
+}
+
+/** The identity reported to servers (`prog`) unless the settings name another; never the stock client's. */
 export const PROG_NAME = "rip4";
 export const PROG_VERSION = "0.0.6";
 

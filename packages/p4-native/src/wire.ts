@@ -2,6 +2,7 @@
 // output records and prompt replies remain bytes, with no JSON/base64 copy.
 import {
   decodeField,
+  P4ConnectionError,
   setField,
   type CodePage,
   type CommandArg,
@@ -9,7 +10,7 @@ import {
   type TaggedRecord,
 } from "@rip4/p4";
 
-export const VERSION = 3;
+export const VERSION = 4;
 export const MAX_BODY = 16 * 1024 * 1024;
 export const MAX_CONTROL = 256 * 1024;
 const HEADER = 9;
@@ -22,11 +23,30 @@ export const Kind = {
   Output: 6,
   Prompt: 7,
   Done: 8,
+  /** JSON `RequestFailure`. */
   Error: 9,
   /** Host to client: a manual merge decision is needed (JSON `MergeFiles`). */
   Merge: 10,
 } as const;
 export type Kind = (typeof Kind)[keyof typeof Kind];
+/** Why a request failed; `lost` says that there is no connection (`P4ConnectionError.during`). */
+export interface RequestFailure {
+  message: string;
+  lost?: P4ConnectionError["during"];
+}
+export const requestFailure = (error: unknown): RequestFailure => ({
+  message: (error as Error).message,
+  ...(error instanceof P4ConnectionError ? { lost: error.during } : {}),
+});
+export function requestError(body: Uint8Array): Error {
+  const value = parseJson(body) as RequestFailure | null;
+  if (
+    typeof value?.message !== "string" ||
+    (value.lost !== undefined && value.lost !== "connect" && value.lost !== "command")
+  )
+    throw new Error("invalid rip4 host error");
+  return value.lost ? new P4ConnectionError(value.lost, value.message) : new Error(value.message);
+}
 export interface Frame {
   kind: Kind;
   id: number;

@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { LabServer, seed, type Seeded } from "@rip4/testkit";
 import {
   P4,
+  PROG_VERSION,
   changeFiles,
   deleteChange,
   editChange,
@@ -22,6 +23,7 @@ import {
   fileSizes,
   scanFiles,
   P4CommandError,
+  P4SizeLimitError,
   systemCodePage,
   rawBytes,
   saveWorkspace,
@@ -157,6 +159,35 @@ export function transportConformance(name: string, factory: TransportFactory): v
       const upToDate = await p4.run("sync", ["-n"]);
       expect(upToDate.records).toEqual([]);
       expect(upToDate.warnings.map((warning) => warning.text)).toEqual(["File(s) up-to-date."]);
+    });
+
+    test("print stops above its size limit", async () => {
+      const file = "//depot/assets/logo.bin#1";
+      expect((await p4.print([file], { maxBytes: 4096 }))[0]!.content).toHaveLength(4096);
+      const error = await p4.print([file], { maxBytes: 4095 }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(P4SizeLimitError);
+      expect(error).toMatchObject({ path: "//depot/assets/logo.bin", maxBytes: 4095 });
+      // The limit is for the whole command.
+      await expect(p4.print([file, file], { maxBytes: 4096 })).rejects.toThrow(P4SizeLimitError);
+      expect((await p4.info()).userName).toBe("dev");
+      await expect(p4.print(["//nowhere/a.txt"], { maxBytes: 1 })).rejects.toThrow(P4CommandError);
+    });
+
+    test("the server logs rip4, or the program that the settings name", async () => {
+      await p4.run("counters");
+      await p4.with({ program: "lab-app", programVersion: "7.8" }).run("counters");
+      const log = readFileSync(join(server.base, "p4d.log"), "utf8");
+      const programs = [...log.matchAll(/\[([^\]]*)\] 'user-counters/g)].map(([, name]) => name);
+      expect(programs).toEqual([`rip4/${PROG_VERSION}`, "lab-app/7.8"]);
+    });
+
+    test("a server that is not there is a connection error", async () => {
+      const error = await p4
+        .with({ port: "127.0.0.1:1" })
+        .info()
+        .catch((caught: unknown) => caught);
+      // By name: a transport of another package throws the class of the built package.
+      expect(error).toMatchObject({ name: "P4ConnectionError", during: "connect" });
     });
 
     test("print returns exact bytes for text, binary and shelved revisions", async () => {

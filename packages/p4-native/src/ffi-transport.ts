@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { DataType, close, define, isNullPointer, open, type JsExternal } from "ffi-rs";
 import { compiled, defaultLibraryPath } from "./executable.ts";
 import {
+  P4ConnectionError,
   PROG_NAME,
   PROG_VERSION,
   decodeText,
@@ -181,7 +182,8 @@ export class FfiConnection {
     if (this.handle) return;
     const { port, user, client, charset, host, cwd } = options;
     const page = pageOf(options.systemCodePage);
-    const settings: CommandArg[] = [`prog=${PROG_NAME}`, `version=${PROG_VERSION}`];
+    const { program = PROG_NAME, programVersion = PROG_VERSION } = options;
+    const settings: CommandArg[] = [`prog=${program}`, `version=${programVersion}`];
     const add = (key: string, value: string | undefined) =>
       value && settings.push(`${key}=${value}`);
     add("port", port);
@@ -206,7 +208,8 @@ export class FfiConnection {
     const handle = symbols.p4x_connect_finish([connecting, error, error.length]);
     if (isNullPointer(handle)) {
       const end = error.indexOf(0);
-      throw new Error(
+      throw new P4ConnectionError(
+        "connect",
         `P4API connect failed: ${decodeText(end >= 0 ? error.subarray(0, end) : error, page)}`,
       );
     }

@@ -26,6 +26,7 @@ import {
   outputs,
   packArgs,
   parseJson,
+  requestError,
   type Frame,
 } from "./wire.ts";
 
@@ -172,7 +173,7 @@ class Host {
     } else if (kind === Kind.Done || kind === Kind.Error) {
       if (kind === Kind.Done && body.length) throw new Error("invalid rip4 host done frame");
       pending.terminal = true;
-      if (kind === Kind.Error) pending.error = new Error(body.toString());
+      if (kind === Kind.Error) pending.error = requestError(body);
       this.pending.delete(id);
     } else if (kind === Kind.Prompt || kind === Kind.Merge) {
       const value = parseJson(body) as Prompt & MergeFiles;
@@ -356,7 +357,16 @@ export class SidecarTransport implements Transport {
     if (this.shared.closed) throw new Error("rip4 session transport is closed");
     // Only connection fields cross the wire; the environment went to the host at spawn.
     const settings: HostSettings = {};
-    for (const key of ["port", "user", "client", "charset", "host", "cwd"] as const) {
+    for (const key of [
+      "port",
+      "user",
+      "client",
+      "charset",
+      "host",
+      "cwd",
+      "program",
+      "programVersion",
+    ] as const) {
       const value = key === "cwd" ? (options.cwd ?? this.settings.cwd) : this.settings[key];
       if (value !== undefined) settings[key] = value;
     }
