@@ -7,11 +7,18 @@ import {
   SpecDefinitionSchema,
   StreamSchema,
   SyncSchema,
+  SyncTotalsSchema,
   WhereSchema,
   type StreamRecord,
   type SyncedFile,
 } from "./records.ts";
-import { rawBytes, type CommandArg, type RunOptions, type TaggedRecord } from "./transport.ts";
+import {
+  rawBytes,
+  type CommandArg,
+  type Output,
+  type RunOptions,
+  type TaggedRecord,
+} from "./transport.ts";
 
 export interface ClientField {
   readonly name: string;
@@ -39,22 +46,51 @@ export interface WorkspaceDraft {
   altRoots?: readonly string[];
   stream?: string;
 }
+/** Limits of a parallel transfer. The server's `net.parallel.max` must allow `threads`. */
+export interface ParallelSync {
+  threads: number;
+  /** Files, and bytes, that a thread takes at a time. */
+  batch?: number;
+  batchSize?: number;
+  /** Files, and bytes, below which a sync is not parallel. */
+  min?: number;
+  minSize?: number;
+}
 export interface SyncOptions extends RunOptions {
   preview?: boolean;
   force?: boolean;
   metadataOnly?: boolean;
+  /** `-p`: write the files, but do not record on the server that the workspace has them. */
+  populate?: boolean;
+  /** Without it the server's own settings apply; `false` turns parallel transfer off. */
+  parallel?: ParallelSync | false;
 }
 export type SyncEvent =
   | { kind: "file"; file: SyncedFile; depotBytes?: Uint8Array; clientBytes?: Uint8Array }
   | { kind: "notice"; message: P4Message; path?: string; reason?: "clobber" };
 
+function parallelArg(parallel: ParallelSync | false): string {
+  if (!parallel) return "--parallel=0";
+  const { threads, batch, batchSize, min, minSize } = parallel;
+  const limits = Object.entries({ threads, batch, batchsize: batchSize, min, minsize: minSize });
+  const given = limits.filter(([, value]) => value !== undefined);
+  for (const [name, value] of given)
+    if (!Number.isSafeInteger(value) || value! < 1)
+      throw new Error(`Parallel sync needs a whole number above 0 for ${name}`);
+  return `--parallel=${given.map(([name, value]) => `${name}=${value}`).join(",")}`;
+}
+
 export const syncArgs = (paths: readonly CommandArg[], options: SyncOptions = {}) => {
   if (options.force && options.metadataOnly)
     throw new Error("Force and metadata-only sync are separate modes");
+  if (options.populate && (options.force || options.metadataOnly))
+    throw new Error("Populate cannot be combined with force or metadata-only sync");
   return [
     ...(options.preview ? ["-n"] : []),
     ...(options.force ? ["-f"] : []),
     ...(options.metadataOnly ? ["-k"] : []),
+    ...(options.populate ? ["-p"] : []),
+    ...(options.parallel === undefined ? [] : [parallelArg(options.parallel)]),
     ...paths,
   ];
 };
@@ -209,11 +245,51 @@ export async function* syncEvents(
         ...(clientBytes ? { clientBytes } : {}),
       };
     } else if (output.kind === "message") {
-      const { kind: _kind, ...message } = output;
-      const path = /^Can(?:not|'t) clobber writable file ([\s\S]+)$/i.exec(message.text)?.[1];
-      yield { kind: "notice", message, ...(path ? { path, reason: "clobber" } : {}) };
+      yield syncNotice(output);
     }
   }
+}
+
+type SyncNotice = Extract<SyncEvent, { kind: "notice" }>;
+function syncNotice({ kind: _kind, ...message }: Extract<Output, { kind: "message" }>): SyncNotice {
+  const path = /^Can(?:not|'t) clobber writable file ([\s\S]+)$/i.exec(message.text)?.[1];
+  return { kind: "notice", message, ...(path ? { path, reason: "clobber" } : {}) };
+}
+
+export interface QuietSyncOptions extends Omit<SyncOptions, "preview"> {
+  /** Called with each message as it arrives, such as the error of a file that was not written. */
+  onNotice?: (notice: SyncNotice) => void;
+}
+export interface QuietSync {
+  /** Files and bytes that the server set out to sync; 0 if there was nothing to do. */
+  files: number;
+  bytes: number;
+  /** Messages of severity 3 or more. One file usually gives one. */
+  failures: number;
+}
+/**
+ * `sync -q`: the server does not send a record for each file, only how many there are. The sync
+ * is complete if this resolves with no `failures`. An independent check is to call it again: a
+ * complete workspace has 0 `files` left. That does not work after `populate`, which leaves the
+ * server no list of what the workspace has; compare the files on disk with `filesStream` then.
+ */
+export async function syncQuiet(
+  p4: P4,
+  paths: readonly CommandArg[],
+  { onNotice, ...options }: QuietSyncOptions = {},
+): Promise<QuietSync> {
+  const result: QuietSync = { files: 0, bytes: 0, failures: 0 };
+  for await (const output of p4.outputs("sync", ["-q", ...syncArgs(paths, options)], options)) {
+    if (output.kind === "stat") {
+      const totals = parse(SyncTotalsSchema, output.record, { strict: p4.strictSchemas });
+      result.files += totals.totalFileCount;
+      result.bytes += totals.totalFileSize;
+    } else if (output.kind === "message") {
+      if (output.severity >= 3) result.failures++;
+      onNotice?.(syncNotice(output));
+    }
+  }
+  return result;
 }
 
 export interface Mapping {

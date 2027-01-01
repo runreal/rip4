@@ -97,6 +97,8 @@ enum {
     P4X_RUN_CANCELLED = 2,
     P4X_RUN_OVERSIZE = 3, /* one output record exceeded the bound; the command was stopped */
     P4X_RUN_STOPPED = 4,  /* shim stopped the command after flushing its error; connection dropped */
+    P4X_RUN_BACKLOG = 5,  /* p4x_run only: P4API's transfer threads, which cannot use the callbacks,
+                             left more than 16 MiB of output waiting; the command was stopped */
 };
 
 /* Commands and packed args are NUL-terminated byte strings; input has an

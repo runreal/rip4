@@ -323,7 +323,14 @@ export class P4 {
     paths: string[] = [],
     options: SyncOptions & StreamOptions = {},
   ): AsyncIterable<SyncedFile> {
-    const { preview: _preview, force: _force, metadataOnly: _metadataOnly, ...stream } = options;
+    const {
+      preview: _preview,
+      force: _force,
+      metadataOnly: _metadataOnly,
+      populate: _populate,
+      parallel: _parallel,
+      ...stream
+    } = options;
     return this.stream(SyncSchema, "sync", syncArgs(paths, options) as string[], stream);
   }
 
