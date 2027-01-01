@@ -22,7 +22,7 @@ import {
 import { encodeForm } from "./form.ts";
 import type { HostSettings } from "./session-control.ts";
 
-const ABI_VERSION = 7;
+const ABI_VERSION = 8;
 /** `p4x_run` and `p4x_exec_*` status codes (p4x.h). */
 export const RunStatus = {
   Complete: 0,

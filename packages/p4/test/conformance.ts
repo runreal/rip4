@@ -730,28 +730,33 @@ export function transportConformance(name: string, factory: TransportFactory): v
       const parallel = { threads: 2, batch: 1, min: 1, minSize: 1 };
       const both = ["//depot/src/...", "//depot/README.md"];
       await server.p4(["configure", "set", "net.parallel.max=2"]);
-      expect(await syncQuiet(narrow, both, { populate: true, parallel })).toEqual({
-        files: 2,
-        bytes: 116,
-        failures: 0,
-      });
-      expect(await have(narrow, ["//conf-narrow/..."]).catch(() => [])).toEqual([]);
-      const notices: string[] = [];
-      chmodSync(join(root, "README.md"), 0o644);
-      const blocked = await syncQuiet(narrow, both, {
-        parallel,
-        onNotice: (notice) => notices.push(`${notice.reason} ${notice.path}`),
-      });
-      expect(blocked.failures).toBe(1);
-      expect(notices).toEqual([`clobber ${join(root, "README.md")}`]);
-      expect((await syncQuiet(narrow, both, { force: true, parallel: false })).failures).toBe(0);
-      expect(await syncQuiet(narrow, both)).toEqual({ files: 0, bytes: 0, failures: 0 });
-      await server.p4(["configure", "unset", "net.parallel.max"]);
+      try {
+        expect(await syncQuiet(narrow, both, { populate: true, parallel })).toEqual({
+          files: 2,
+          bytes: 116,
+          failures: 0,
+        });
+        expect(await have(narrow, ["//conf-narrow/..."]).catch(() => [])).toEqual([]);
+        const notices: string[] = [];
+        chmodSync(join(root, "README.md"), 0o644);
+        const blocked = await syncQuiet(narrow, both, {
+          parallel,
+          onNotice: (notice) => notices.push(`${notice.reason} ${notice.path}`),
+        });
+        expect(blocked.failures).toBe(1);
+        expect(notices).toEqual([`clobber ${join(root, "README.md")}`]);
+        expect((await syncQuiet(narrow, both, { force: true, parallel: false })).failures).toBe(0);
+        expect(await syncQuiet(narrow, both)).toEqual({ files: 0, bytes: 0, failures: 0 });
+      } finally {
+        await server.p4(["configure", "unset", "net.parallel.max"]);
+      }
       expect(syncArgs(["a"], { parallel: { threads: 4, batchSize: 9, minSize: 7 } })).toEqual([
         "--parallel=threads=4,batchsize=9,minsize=7",
         "a",
       ]);
       expect(() => syncArgs([], { parallel: { threads: 0 } })).toThrow(/threads/);
+      expect(() => syncArgs([], { parallel: {} as never })).toThrow(/threads/);
+      expect(() => syncArgs([], { parallel: { threads: 2, batch: 2 ** 31 } })).toThrow(/batch/);
       expect(() => syncArgs([], { populate: true, force: true })).toThrow(/Populate/);
       await server.p4(["client", "-d", "conf-narrow"]);
 
