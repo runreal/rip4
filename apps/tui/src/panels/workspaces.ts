@@ -14,6 +14,7 @@ import {
   Dialog,
   drawBox,
   drawMatches,
+  Form,
   Input,
   matchesShortcut,
   paint,
@@ -22,13 +23,20 @@ import {
   Textarea,
   truncate,
   wrap,
+  type FormField,
   type Frame,
   type Key,
 } from "tui";
 import { printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
-import { drawDropShadow, drawKeyHints, onSurface, wrapTopLayerKeys } from "../modal-chrome.ts";
+import {
+  drawDropShadow,
+  drawKeyHints,
+  enableOutsideDismiss,
+  onSurface,
+  wrapTopLayerKeys,
+} from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 export interface WorkspacesPanel {
@@ -355,6 +363,7 @@ export function createWorkspacesPanel(
             );
           }),
       );
+      enableOutsideDismiss(frame, { onClose: close });
       return;
     }
 
@@ -437,16 +446,26 @@ export function createWorkspacesPanel(
             },
           ),
       );
+      enableOutsideDismiss(frame, { onClose: close });
       return;
     }
 
     if (mode === "create") {
-      const fields = [
-        ["name", "Workspace name"],
-        ["root", "Local root directory"],
-        ["stream", "Stream (optional)"],
-        ["template", "Template workspace (optional)"],
-      ] as const;
+      const formFields: readonly FormField[] = [
+        { name: "name", label: "Workspace name", required: true, placeholder: "dev-main" },
+        {
+          name: "root",
+          label: "Local root directory",
+          required: true,
+          placeholder: "/path/to/workspace",
+        },
+        { name: "stream", label: "Stream (optional)", placeholder: "//depot/main" },
+        {
+          name: "template",
+          label: "Template workspace (optional)",
+          placeholder: "existing-client",
+        },
+      ];
 
       const submitCreate = () => {
         const svc = shell.workspaceService;
@@ -505,29 +524,51 @@ export function createWorkspacesPanel(
             center(
               frame.rect,
               Math.min(72, frame.rect.columns - 2),
-              Math.min(15, frame.rect.rows - 2),
+              Math.min(17, frame.rect.rows - 2),
             ),
             ({ rect }) => {
-              fields.forEach(([key, label], idx) => {
-                const y = rect.y + idx * 2;
-                text(frame, rect.x, y, label, palette.muted, rect);
-                Input.Root(
-                  frame,
-                  {
-                    id: `ws-create-${key}`,
-                    label,
-                    value: createForm[key],
-                    onValueChange: (v) => {
-                      createForm[key] = v;
-                    },
-                    onSubmit: submitCreate,
+              const formRows = Math.max(8, rect.rows - (errorText ? 3 : 2));
+              Form.Root(
+                frame,
+                {
+                  id: "ws-create-form",
+                  label: "Create workspace",
+                  disabled: busy,
+                  fields: formFields,
+                  values: {
+                    name: createForm.name,
+                    root: createForm.root,
+                    stream: createForm.stream,
+                    template: createForm.template,
                   },
-                  (input) =>
-                    Input.Field(input, { x: rect.x, y: y + 1, columns: rect.columns, rows: 1 }),
-                );
-              });
+                  onValuesChange: (values) => {
+                    createForm.name = values.name ?? "";
+                    createForm.root = values.root ?? "";
+                    createForm.stream = values.stream ?? "";
+                    createForm.template = values.template ?? "";
+                  },
+                  onSubmit: submitCreate,
+                  onCancel: () => {
+                    if (!busy) mode = "manager";
+                  },
+                },
+                (form) =>
+                  Form.Content(form, {
+                    x: rect.x,
+                    y: rect.y,
+                    columns: rect.columns,
+                    rows: formRows,
+                  }),
+              );
               if (errorText)
-                text(frame, rect.x, rect.y + 9, printable(errorText), palette.error, rect);
+                text(
+                  frame,
+                  rect.x,
+                  rect.y + rect.rows - 2,
+                  truncate(printable(errorText), rect.columns),
+                  palette.error,
+                  rect,
+                );
               text(
                 frame,
                 rect.x,
@@ -715,11 +756,20 @@ export function createWorkspacesPanel(
                   {
                     id: `ws-edit-${key}`,
                     label,
+                    disabled: busy,
+                    required: key === "root",
                     value: editForm[key],
                     onValueChange: (v) => {
                       if (!busy) editForm[key] = v;
                     },
                     onSubmit: prepareEdit,
+                    onKey: (k) => {
+                      if (matchesShortcut(k, "ctrl+s")) {
+                        prepareEdit();
+                        return true;
+                      }
+                      return false;
+                    },
                   },
                   (input) =>
                     Input.Field(input, { x: rect.x, y: y + 1, columns: rect.columns, rows: 1 }),
@@ -742,12 +792,20 @@ export function createWorkspacesPanel(
                 {
                   id: "ws-edit-view",
                   label: "View mappings",
+                  disabled: busy,
                   value: editForm.view,
                   submitShortcut: "mod+enter",
                   onValueChange: (v) => {
                     if (!busy) editForm.view = v;
                   },
                   onSubmit: prepareEdit,
+                  onKey: (k) => {
+                    if (matchesShortcut(k, "ctrl+s")) {
+                      prepareEdit();
+                      return true;
+                    }
+                    return false;
+                  },
                 },
                 (area) =>
                   Textarea.Field(area, {
@@ -920,6 +978,10 @@ export function createWorkspacesPanel(
         ),
     );
 
+    enableOutsideDismiss(frame, {
+      dismissible: !busy && !confirmDelete,
+      onClose: close,
+    });
     wrapTopLayerKeys(frame, (key: Key, trap) => {
       if (confirmDelete) {
         if (matchesShortcut(key, "y")) {

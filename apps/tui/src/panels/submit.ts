@@ -22,12 +22,14 @@ import {
 } from "@rip4/core";
 import {
   center,
+  createSelection,
   Dialog,
   drawBox,
   Input,
   matchesShortcut,
   split,
   text,
+  widthOf,
   truncate,
   wrap,
   type Frame,
@@ -35,9 +37,9 @@ import {
 } from "tui";
 import { diffRows, printable } from "../diff-rows.ts";
 import { drawUnifiedDiffRow } from "../diff-view.ts";
-import { FastList, paintRow } from "../fast-list.ts";
+import { FastList, paintRow, rangeStep } from "../fast-list.ts";
 import { matchesCommand } from "../keymap.ts";
-import { wrapTopLayerKeys } from "../modal-chrome.ts";
+import { enableOutsideDismiss, wrapTopLayerKeys } from "../modal-chrome.ts";
 import { detectSyntaxLang } from "../syntax.ts";
 import type { Palette } from "../theme.ts";
 
@@ -97,6 +99,17 @@ export function createSubmitPanel(
   let resolvePlan: ResolvePlan | undefined;
   let resolveChosen = new Set<string>();
   let resolveIndex = 0;
+  const resolveSelection = createSelection({
+    mode: () => "multiple",
+    values: () => (resolvePlan?.entries ?? []).map((entry) => entry.file.key),
+    selected: () => [...resolveChosen],
+    has: (value) => resolveChosen.has(value),
+    set: (next) => {
+      resolveChosen = new Set(next);
+      return true;
+    },
+    current: () => resolvePlan?.entries[resolveIndex]?.file.key ?? "",
+  });
   let confirmResolve: { mode: ResolveMode; keys: readonly string[] } | undefined;
   let manualPrompt: ManualMergePrompt | undefined;
 
@@ -152,7 +165,7 @@ export function createSubmitPanel(
     mode = "resolve";
     change = nextChange;
     resolvePlan = undefined;
-    resolveChosen.clear();
+    resolveSelection.clear(null);
     resolveIndex = 0;
     confirmResolve = undefined;
     status = "";
@@ -301,7 +314,7 @@ export function createSubmitPanel(
       const plan = await c.service.resolvePlan(c.workspace, change, req.signal);
       if (abort !== req) return;
       resolvePlan = plan;
-      resolveChosen.clear();
+      resolveSelection.clear(null);
       resolveIndex = 0;
     } catch (error) {
       if (abort === req && (error as Error)?.name !== "AbortError") {
@@ -440,6 +453,16 @@ export function createSubmitPanel(
       busy = false;
       frame.redraw();
     }
+  }
+
+  /** Joins key hints, leaving out the `optional` ones in order until the rest fit. */
+  function fitHints(hints: readonly string[], optional: readonly string[], columns: number) {
+    let shown = hints.filter(Boolean);
+    for (const hint of optional) {
+      if (widthOf(shown.join(" · ")) <= columns) break;
+      shown = shown.filter((item) => item !== hint);
+    }
+    return shown.join(" · ");
   }
 
   function draw(frame: Frame, palette: Palette) {
@@ -604,12 +627,15 @@ export function createSubmitPanel(
                   ? "Accept YOURS discards incoming depot changes on:"
                   : "Accept THEIRS discards your local workspace edits on:";
               text(frame, main!.x + 1, main!.y + 1, warn, palette.warning, main);
+              const paths = new Map(
+                resolvePlan?.entries.map(({ file }) => [file.key, file.path] as const),
+              );
               confirmResolve.keys.slice(0, 12).forEach((k, idx) => {
                 text(
                   frame,
                   main!.x + 2,
                   main!.y + 3 + idx,
-                  `• ${printable(k)}`,
+                  `• ${printable(paths.get(k) ?? k)}`,
                   palette.text,
                   main,
                 );
@@ -882,19 +908,22 @@ export function createSubmitPanel(
                   (list) => FastList.Content(list, box),
                 );
               }
-              const resolveHint = [
-                "Space toggle",
-                "a safe",
-                "m merge",
-                "y yours",
-                "t theirs",
-                ctx()?.service.canManualMerge ? "e 3-way/manual" : "",
-                lastOutcome ? "b result" : "",
-                "r refresh",
-                "Esc close",
-              ]
-                .filter(Boolean)
-                .join(" · ");
+              const resolveHint = fitHints(
+                [
+                  "Space toggle",
+                  "Shift+↑↓ range",
+                  "a safe",
+                  "m merge",
+                  "y yours",
+                  "t theirs",
+                  ctx()?.service.canManualMerge ? "e 3-way" : "",
+                  lastOutcome ? "b result" : "",
+                  "r refresh",
+                  "Esc close",
+                ],
+                ["r refresh", "Shift+↑↓ range", "Space toggle"],
+                footer!.columns,
+              );
               text(frame, footer!.x, footer!.y, resolveHint, palette.muted, footer);
               return;
             }
@@ -1006,6 +1035,10 @@ export function createSubmitPanel(
         ),
     );
 
+    enableOutsideDismiss(frame, {
+      dismissible: !busy && !submitPlan && !confirmResolve && !manualPrompt && !editingDesc,
+      onClose: close,
+    });
     wrapTopLayerKeys(frame, (key: Key, trap) => {
       if (manualPrompt) {
         if (matchesShortcut(key, "y")) {
@@ -1095,10 +1128,16 @@ export function createSubmitPanel(
         const bindings = options.bindings;
         if (matchesCommand(key, "resolve.toggle", bindings)) {
           const entry = resolvePlan?.entries[resolveIndex];
-          if (entry) {
-            if (resolveChosen.has(entry.file.key)) resolveChosen.delete(entry.file.key);
-            else resolveChosen.add(entry.file.key);
-          }
+          if (entry) resolveSelection.toggle(entry.file.key, key);
+          return true;
+        }
+        const delta = rangeStep(key);
+        const entries = resolvePlan?.entries ?? [];
+        if (delta && entries.length > 0) {
+          const next = Math.max(0, Math.min(entries.length - 1, resolveIndex + delta));
+          // Extend before moving: without an anchor the range starts at the current row.
+          resolveSelection.extendTo(entries[next]!.file.key, key);
+          resolveIndex = next;
           return true;
         }
         if (matchesCommand(key, "resolve.safe", bindings)) {

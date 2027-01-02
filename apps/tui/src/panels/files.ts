@@ -27,8 +27,9 @@ import {
 } from "tui";
 import { printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
+import { createPromptHistory } from "../input-history.ts";
 import { matchesCommand } from "../keymap.ts";
-import { wrapTopLayerKeys } from "../modal-chrome.ts";
+import { enableOutsideDismiss, wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 export interface FilesPanel {
@@ -51,6 +52,14 @@ export function createFilesPanel(
   let listing: FileListing | undefined;
   let filter = "";
   let filtering = false;
+  const filterHistory = createPromptHistory({
+    read: () => filter,
+    write: (value) => {
+      filter = value;
+      pageOffset = 0;
+      rowIndex = 0;
+    },
+  });
   let pageOffset = 0;
   let rowIndex = 0;
   let loading = false;
@@ -472,7 +481,9 @@ export function createFilesPanel(
                     pageOffset = 0;
                     rowIndex = 0;
                   },
+                  onKey: (key) => filterHistory.keys(key),
                   onSubmit: () => {
+                    filterHistory.record(filter);
                     filtering = false;
                   },
                 },
@@ -601,6 +612,10 @@ export function createFilesPanel(
         ),
     );
 
+    enableOutsideDismiss(frame, {
+      dismissible: !busy && !confirmFile && !confirmScan && !filtering,
+      onClose: close,
+    });
     wrapTopLayerKeys(frame, (key: Key, trap) => {
       if (confirmFile) {
         if (matchesShortcut(key, "y")) {

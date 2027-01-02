@@ -35,6 +35,9 @@ const README_LICENCE_HEADINGS: Record<string, { license: string; heading: string
   "lru_map@0.4.1": { license: "MIT", heading: "# MIT license" },
 };
 
+/** Dependencies that `overrides` in pnpm-workspace.yaml leaves out: build tools no bundle contains. */
+const LEFT_OUT: ReadonlySet<string> = new Set(["tui>scriptc"]);
+
 /** Collect the selected runtime closure, including peers. */
 export function runtimeNotices(app: string) {
   const seen = new Set<string>();
@@ -95,7 +98,7 @@ export function runtimeNotices(app: string) {
       ]),
     ].sort()) {
       // Type peers do not contain runtime code.
-      if (name.startsWith("@types/")) continue;
+      if (name.startsWith("@types/") || LEFT_OUT.has(`${dep.name}>${name}`)) continue;
       const child = findManifest(name, manifest);
       if (!child && dep.peerDependenciesMeta?.[name]?.optional && !dep.dependencies?.[name])
         continue;

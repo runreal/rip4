@@ -27,8 +27,9 @@ import {
 } from "tui";
 import { printable } from "../diff-rows.ts";
 import { FastList, paintRow } from "../fast-list.ts";
+import { createPromptHistory } from "../input-history.ts";
 import { matchesCommand } from "../keymap.ts";
-import { onSurface, wrapTopLayerKeys } from "../modal-chrome.ts";
+import { enableOutsideDismiss, onSurface, wrapTopLayerKeys } from "../modal-chrome.ts";
 import type { Palette } from "../theme.ts";
 
 export interface AiJumpTarget {
@@ -94,6 +95,12 @@ export function createAiReviewPanel(
   // Ask About state
   let askContext: AskLaunchContext | undefined;
   let askInput = "";
+  const askHistory = createPromptHistory({
+    read: () => askInput,
+    write: (value) => {
+      askInput = value;
+    },
+  });
 
   // Config editor state
   let configDraft: ConfigDraft | undefined;
@@ -169,6 +176,7 @@ export function createAiReviewPanel(
       return;
     }
     const ctx = askContext;
+    askHistory.record(q);
     askInput = "";
     errorLine = "";
     statusLine = "Asking AI reviewer…";
@@ -387,6 +395,7 @@ export function createAiReviewPanel(
                 onValueChange: (next) => {
                   askInput = next;
                 },
+                onKey: (key) => askHistory.keys(key),
                 onSubmit: () => submitAsk(frame),
               },
               (area) => Textarea.Field(area, inputBox),
@@ -563,12 +572,17 @@ export function createAiReviewPanel(
               value: string;
               onChange: (v: string) => void;
               mask?: boolean;
+              required?: boolean;
+              error?: string;
+              description?: string;
               placeholder?: string;
             }> = [
               {
                 id: "ai-cfg/model",
                 label: "Model ID",
                 value: draft.model,
+                required: true,
+                ...(draft.model.trim() === "" ? { error: "Model ID is required" } : {}),
                 onChange: (v) => {
                   draft.model = v;
                 },
@@ -580,6 +594,10 @@ export function createAiReviewPanel(
                       id: "ai-cfg/baseurl",
                       label: "Base URL",
                       value: draft.baseUrl,
+                      required: true,
+                      ...(draft.baseUrl.trim() !== "" && !/^https?:\/\//i.test(draft.baseUrl.trim())
+                        ? { error: "URL must start with http:// or https://" }
+                        : {}),
                       onChange: (v: string) => {
                         draft.baseUrl = v;
                       },
@@ -604,20 +622,39 @@ export function createAiReviewPanel(
                   draft.apiKey = v;
                 },
                 mask: true,
+                description: "Redacted in agent snapshots · stored securely in OS Keychain",
                 placeholder: "Leave blank to keep existing key",
               },
             ];
 
             let y = formRect!.y;
+            const bottom = formRect!.y + formRect!.rows;
             for (const f of fields) {
-              if (y + 1 >= formRect!.y + formRect!.rows) break;
-              text(frame, formRect!.x, y++, `${f.label}:`, palette.muted, formRect);
+              if (y + 1 >= bottom) break;
+              const labelX = text(
+                frame,
+                formRect!.x,
+                y,
+                `${f.label}:`,
+                f.error ? palette.error : palette.muted,
+                formRect,
+              );
+              if (f.required) text(frame, labelX, y, " *", palette.error, formRect);
+              y++;
               const inputSlot = { x: formRect!.x, y: y++, columns: formRect!.columns, rows: 1 };
+              const showMsg = (f.error !== undefined || f.description !== undefined) && y < bottom;
+              const msgSlot = { x: formRect!.x, y, columns: formRect!.columns, rows: 1 };
+              if (showMsg) y++;
               Input.Root(
                 frame,
                 {
                   id: f.id,
                   label: f.label,
+                  disabled: configTesting,
+                  ...(f.mask ? { agent: "secret" as const } : {}),
+                  ...(f.required ? { required: true } : {}),
+                  ...(f.error !== undefined ? { error: f.error } : {}),
+                  ...(f.description !== undefined ? { description: f.description } : {}),
                   value: f.mask ? "•".repeat(f.value.length) : f.value,
                   placeholder: f.placeholder ?? "",
                   onValueChange: (next) => {
@@ -634,8 +671,18 @@ export function createAiReviewPanel(
                   onSubmit: () => {
                     void saveConfigDraft(frame);
                   },
+                  onKey: (k) => {
+                    if (matchesShortcut(k, "ctrl+s")) {
+                      void saveConfigDraft(frame);
+                      return true;
+                    }
+                    return false;
+                  },
                 },
-                (input) => Input.Field(input, inputSlot),
+                (input) => {
+                  Input.Field(input, inputSlot);
+                  if (showMsg) Input.Message(input, msgSlot);
+                },
               );
             }
 
@@ -1082,6 +1129,10 @@ export function createAiReviewPanel(
         ),
     );
 
+    enableOutsideDismiss(frame, {
+      dismissible: !confirmClear,
+      onClose: close,
+    });
     wrapTopLayerKeys(frame, (key: Key) => {
       if (confirmClear) {
         if (key.text === "y") {

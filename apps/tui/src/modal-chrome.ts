@@ -1,4 +1,5 @@
 import {
+  createDismiss,
   drawBox,
   paint,
   text,
@@ -240,4 +241,31 @@ export function wrapTopLayerKeys(
   const previous = top.keys;
   const fallback = (key: Key): boolean => (previous ? previous(key) : false);
   top.keys = (key: Key) => handler(key, fallback);
+}
+
+/**
+ * Enables clicking outside the topmost floating modal to dismiss it via tui's
+ * `createDismiss` + `frame.layers` outside-press hook. Respects `dismissible` so
+ * confirmation states and in-flight writes cannot be accidentally dismissed.
+ */
+export function enableOutsideDismiss(
+  frame: Frame,
+  options: {
+    readonly dismissible?: boolean;
+    readonly onClose: () => void;
+  },
+): void {
+  const top = frame.layers[frame.layers.length - 1];
+  if (!top) return;
+  const dismiss = createDismiss({
+    open: () => true,
+    dismissible: () => options.dismissible !== false,
+    closeOnOutsidePress: () => options.dismissible !== false,
+    close: () => {
+      options.onClose();
+      return true;
+    },
+  });
+  top.onOutsidePress = (key) => dismiss.outside(key);
+  top.onOutsidePressOwner = top.owner;
 }

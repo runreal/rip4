@@ -1,4 +1,5 @@
 import {
+  createDrag,
   definePrimitive,
   fill,
   matchesShortcut,
@@ -44,24 +45,71 @@ export interface FastListProps extends RootProps {
 
 const DEFAULT_DOUBLE_CLICK_MS = 400;
 
+/** Where the scrollbar was last drawn; `rows` is 0 while the list fits. */
+interface ScrollbarTrack {
+  x: number;
+  y: number;
+  rows: number;
+  thumbTop: number;
+  thumbRows: number;
+}
+
+/** The step of a Shift+Up/Down range key: -1, 1, or 0 for any other key. */
+export function rangeStep(key: Key): -1 | 0 | 1 {
+  if (matchesShortcut(key, "shift+down")) return 1;
+  return matchesShortcut(key, "shift+up") ? -1 : 0;
+}
+
 /**
  * O(1) virtualized list/table primitive for tens of thousands of rows.
  *
  * Unlike `tui`'s built-in `Table` and `Listbox`, this never allocates per-row
  * arrays or runs O(N) typeahead maps on keystrokes, and it supports vim-style
  * `j`/`k`/`g`/`G`/`Ctrl+d`/`Ctrl+u` navigation alongside arrow/page keys and
- * mouse wheel/click.
+ * mouse wheel/click. The scrollbar drags; a press on its track jumps there, and
+ * Escape during a drag scrolls back.
  */
 export const FastList = definePrimitive({
   name: "fast-list",
-  state: (_context: PrimitiveContext<FastListProps>) => ({
-    offset: 0,
-    viewportRows: 1,
-    lastIndex: -1,
-    detachedScroll: false,
-    lastClickIndex: -1,
-    lastClickAt: 0,
-  }),
+  state: (context: PrimitiveContext<FastListProps>) => {
+    const track: ScrollbarTrack = { x: 0, y: 0, rows: 0, thumbTop: 0, thumbRows: 0 };
+    /** The row of the thumb the pointer holds, and the offset Escape restores. */
+    let grab = 0;
+    let startOffset = 0;
+    const scrollToPointer = (y: number) => {
+      const room = track.rows - track.thumbRows;
+      if (room <= 0) return;
+      const top = Math.max(0, Math.min(room, y - track.y - grab));
+      const maxOffset = Math.max(0, context.props().count - track.rows);
+      state.offset = Math.round((top / room) * maxOffset);
+      state.detachedScroll = true;
+    };
+    const state = {
+      offset: 0,
+      viewportRows: 1,
+      lastIndex: -1,
+      detachedScroll: false,
+      lastClickIndex: -1,
+      lastClickAt: 0,
+      track,
+      scrollbar: createDrag({
+        cancelOnEscape: true,
+        onStart: ({ y }) => {
+          startOffset = state.offset;
+          state.lastClickIndex = -1;
+          const row = y - track.y - track.thumbTop;
+          const onThumb = row >= 0 && row < track.thumbRows;
+          grab = onThumb ? row : Math.floor(track.thumbRows / 2);
+          if (!onThumb) scrollToPointer(y);
+        },
+        onMove: ({ y }) => scrollToPointer(y),
+        onEnd: (_sample, canceled) => {
+          if (canceled) state.offset = startOffset;
+        },
+      }),
+    };
+    return state;
+  },
   api: (context, state) => {
     const clamp = (value: number) => {
       const count = context.props().count;
@@ -197,6 +245,10 @@ export const FastList = definePrimitive({
           return true;
         }
         if (m.action === "press" && m.button === "left") {
+          const { track } = part.state;
+          if (m.x === track.x && m.y >= track.y && m.y < track.y + track.rows) {
+            return part.state.scrollbar.mouse(key, part.frame);
+          }
           const rowInBody = m.y - part.rect.y - headerRows;
           if (rowInBody >= 0) {
             const target = part.state.offset + rowInBody;
@@ -222,6 +274,7 @@ export const FastList = definePrimitive({
       },
       draw: (part) => {
         const { frame, rect, props, state, focused } = part;
+        state.track.rows = 0;
         if (rect.rows <= 0 || rect.columns <= 0) return;
 
         let bodyY = rect.y;
@@ -272,6 +325,13 @@ export const FastList = definePrimitive({
             bodyRows - thumbSize,
             Math.round((state.offset / maxOffset) * (bodyRows - thumbSize)),
           );
+          Object.assign(state.track, {
+            x: sbX,
+            y: bodyY,
+            rows: bodyRows,
+            thumbTop,
+            thumbRows: thumbSize,
+          });
           const track = props.trackStyle ?? frame.theme.muted;
           const thumb = props.thumbStyle ?? frame.theme.primary;
           for (let r = 0; r < bodyRows; r++) {
